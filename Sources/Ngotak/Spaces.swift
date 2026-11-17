@@ -1,0 +1,176 @@
+import AppKit
+import CoreGraphics
+
+/// Mission Control / Spaces integration.
+///
+/// macOS ships no public API for switching Spaces or moving a window to a
+/// Space, so this uses the same private SkyLight (CGS) symbols that other
+/// open-source window managers rely on. Everything is looked up dynamically
+/// and callers fall back to `false` (and a beep) when a symbol is missing.
+enum Spaces {
+    typealias ConnectionID = UInt32
+    typealias SpaceID = UInt64
+
+    private typealias CopyManagedDisplaySpacesFn = @convention(c) (ConnectionID) -> CFArray?
+    private typealias CopySpacesForWindowsFn = @convention(c) (ConnectionID, Int32, UnsafePointer<UInt32>, Int32) -> CFArray?
+    private typealias SetWindowsInSpacesFn = @convention(c) (ConnectionID, UnsafePointer<UInt32>, Int32, UnsafePointer<SpaceID>, Int32) -> Int32
+
+    private static let connection: ConnectionID = {
+        if let handle = dlopen(nil, RTLD_NOW),
+           let symbol = dlsym(handle, "CGSMainConnectionID") {
+            let fn = unsafeBitCast(symbol, to: (@convention(c) () -> ConnectionID).self)
+            return fn()
+        }
+        return 0
+    }()
+
+    private static func dynamicSymbol(_ name: String) -> UnsafeMutableRawPointer? {
+        dlopen(nil, RTLD_NOW).flatMap { dlsym($0, name) }
+    }
+
+    private static let copyManagedDisplaySpaces: CopyManagedDisplaySpacesFn? =
+        dynamicSymbol("CGSCopyManagedDisplaySpaces").map { unsafeBitCast($0, to: CopyManagedDisplaySpacesFn.self) }
+
+    private static let copySpacesForWindows: CopySpacesForWindowsFn? =
+        dynamicSymbol("CGSCopySpacesForWindows").map { unsafeBitCast($0, to: CopySpacesForWindowsFn.self) }
+
+    private static let addWindowsToSpaces: SetWindowsInSpacesFn? =
+        dynamicSymbol("CGSAddWindowsToSpaces").map { unsafeBitCast($0, to: SetWindowsInSpacesFn.self) }
+
+    private static let removeWindowsFromSpaces: SetWindowsInSpacesFn? =
+        dynamicSymbol("CGSRemoveWindowsFromSpaces").map { unsafeBitCast($0, to: SetWindowsInSpacesFn.self) }
+
+    // MARK: Reading Spaces
+
+    struct DisplaySpaces {
+        /// The display's UUID string (or "Main" for the main display).
+        let displayIdentifier: String
+        let spaceIDs: [SpaceID]
+        let currentSpaceID: SpaceID?
+    }
+
+    static func managedDisplaySpaces() -> [DisplaySpaces] {
+        guard connection != 0,
+              let raw = copyManagedDisplaySpaces?(connection) else { return [] }
+        var result: [DisplaySpaces] = []
+        for case let entry as [String: Any] in raw as NSArray {
+            guard let identifier = entry["Display Identifier"] as? String else { continue }
+            var spaceIDs: [SpaceID] = []
+            if let spaces = entry["Spaces"] as? [[String: Any]] {
+                for space in spaces {
+                    if let number = space["id64"] as? NSNumber {
+                        spaceIDs.append(number.uint64Value)
+                    }
+                }
+            }
+            var current: SpaceID?
+            if let currentEntry = entry["Current Space"] as? [String: Any],
+               let number = currentEntry["id64"] as? NSNumber {
+                current = number.uint64Value
+            }
+            result.append(DisplaySpaces(displayIdentifier: identifier,
+                                        spaceIDs: spaceIDs,
+                                        currentSpaceID: current))
+        }
+        return result
+    }
+
+    /// UUID string for an NSScreen, matching the "Display Identifier" used by CGS.
+    private static func uuid(for screen: NSScreen) -> String? {
+        guard let number = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? CGDirectDisplayID,
+              let uuid = CGDisplayCreateUUIDFromDisplayID(number)?.takeRetainedValue() else {
+            return nil
+        }
+        return CFUUIDCreateString(nil, uuid) as String
+    }
+
+    /// Finds the display-spaces record that corresponds to `screen`, falling
+    /// back to the first record (usually the main display).
+    static func displaySpaces(for screen: NSScreen, in spaces: [DisplaySpaces]) -> DisplaySpaces? {
+        if let uuid = uuid(for: screen) {
+            if let match = spaces.first(where: {
+                $0.displayIdentifier.compare(uuid, options: .caseInsensitive) == .orderedSame
+            }) {
+                return match
+            }
+        }
+        if screen == NSScreen.screens.first {
+            if let main = spaces.first(where: { $0.displayIdentifier == "Main" }) {
+                return main
+            }
+        }
+        return spaces.first
+    }
+
+    static func spaces(for windowID: CGWindowID) -> [SpaceID] {
+        guard connection != 0,
+              let copy = copySpacesForWindows else { return [] }
+        var id = windowID
+        guard let raw = copy(connection, 0x7, &id, 1) else { return [] }
+        return (raw as NSArray).compactMap { ($0 as? NSNumber)?.uint64Value }
+    }
+
+    // MARK: Switching Spaces
+
+    /// Switch to the next/previous Space with synthetic arrow-key events.
+    /// Relies on the default Mission Control shortcuts (⌃← / ⌃→).
+    @discardableResult
+    static func switchSpace(step: Int) -> Bool {
+        let keyCode: CGKeyCode = step >= 0 ? 124 : 123 // kVK_RightArrow / kVK_LeftArrow
+        guard let source = CGEventSource(stateID: .hidSystemState) else { return false }
+        for down in [true, false] {
+            guard let event = CGEvent(keyboardEventSource: source,
+                                      virtualKey: keyCode,
+                                      keyDown: down) else { return false }
+            event.flags = .maskControl
+            event.post(tap: .cghidEventTap)
+        }
+        return true
+    }
+
+    // MARK: Moving windows between Spaces
+
+    /// Moves `windowID` into the space at `index` (0-based) on the display that
+    /// contains `screen`. Returns true on success.
+    @discardableResult
+    static func moveWindow(windowID: CGWindowID, toSpaceIndex index: Int,
+                           screen: NSScreen) -> Bool {
+        guard connection != 0,
+              let add = addWindowsToSpaces else { return false }
+        let all = managedDisplaySpaces()
+        guard let display = displaySpaces(for: screen, in: all),
+              index >= 0, index < display.spaceIDs.count else { return false }
+        let target = display.spaceIDs[index]
+        var wid = windowID
+        var space = target
+        _ = add(connection, &wid, 1, &space, 1)
+
+        // Remove the window from other spaces on the same display.
+        if let remove = removeWindowsFromSpaces {
+            let currentSpaces = spaces(for: windowID).filter { $0 != target }
+            if !currentSpaces.isEmpty {
+                currentSpaces.forEach { var other = $0; _ = remove(connection, &wid, 1, &other, 1) }
+            }
+        }
+        return true
+    }
+
+    /// Moves `windowID` one space in the given direction on the window's display.
+    @discardableResult
+    static func moveWindowToAdjacentSpace(windowID: CGWindowID, step: Int,
+                                          screen: NSScreen) -> Bool {
+        let all = managedDisplaySpaces()
+        guard let display = displaySpaces(for: screen, in: all), !display.spaceIDs.isEmpty else {
+            return false
+        }
+        let currentID = display.currentSpaceID
+            ?? spaces(for: windowID).first
+            ?? display.spaceIDs.first
+        guard let currentID, let currentIndex = display.spaceIDs.firstIndex(of: currentID) else {
+            return false
+        }
+        let target = currentIndex + step
+        guard target >= 0, target < display.spaceIDs.count else { return false }
+        return moveWindow(windowID: windowID, toSpaceIndex: target, screen: screen)
+    }
+}
