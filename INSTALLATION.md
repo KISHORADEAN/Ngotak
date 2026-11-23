@@ -87,7 +87,7 @@ git clone <repository>
 cd Ngotak
 swift build -c release          # build only
 ./build.sh                      # build + package dist/Ngotak.app (ad-hoc signed)
-swift test                      # 36 unit tests
+swift test                      # 59 unit tests
 ```
 
 No Xcode project is required; the command line tools are enough. Signing and

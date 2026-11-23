@@ -15,7 +15,7 @@ build, does it have a test, does it keep the existing behaviour".
 ```sh
 swift build            # debug
 swift build -c release # release
-swift test             # 36 unit tests
+swift test             # 59 unit tests
 ./build.sh             # package dist/Ngotak.app (ad-hoc signed, dev only)
 ```
 
