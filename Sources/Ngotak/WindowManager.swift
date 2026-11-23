@@ -4,6 +4,8 @@ import ApplicationServices
 /// Moves and resizes windows through the macOS Accessibility API.
 final class WindowManager {
 
+    static let shared = WindowManager()
+
     private struct SavedFrame {
         var rect: CGRect
         var date: Date
@@ -29,9 +31,12 @@ final class WindowManager {
     private var repeats: [String: RepeatState] = [:]
     private var stashed: [String: StashEntry] = [:]
     private var pinned: Set<String> = []
-    private var lastCascadeOrigin: [String: CGPoint] = [:]
+    private var lastKnownScreen: NSScreen?
     private var lastStagedAction: WindowAction?
-    private var animationToken = 0
+    /// Per-window animation token: a global counter cancelled sibling
+    /// windows' in-flight animations mid-chain (unstashAll, cascade, layouts),
+    /// freezing them at intermediate sizes.
+    private var animationTokens: [String: Int] = [:]
 
     static var debug = false
 
@@ -39,7 +44,8 @@ final class WindowManager {
 
     /// AX uses a top-left origin on the main display; AppKit uses bottom-left.
     private var mainScreenHeight: CGFloat {
-        NSScreen.screens.first?.frame.height ?? 0
+        let primary = NSScreen.screens.first { displayNumber(for: $0) == CGMainDisplayID() }
+        return (primary ?? NSScreen.screens.first)?.frame.height ?? 0
     }
 
     func cocoaRect(fromAX rect: CGRect) -> CGRect {
@@ -70,17 +76,19 @@ final class WindowManager {
         let system = AXUIElementCreateSystemWide()
         var appRef: CFTypeRef?
         guard AXUIElementCopyAttributeValue(system, kAXFocusedApplicationAttribute as CFString, &appRef) == .success,
-              let appValue = appRef else {
-            return nil
-        }
-        let app = appValue as! AXUIElement
+              let appRef = appRef,
+              CFGetTypeID(appRef) == AXUIElementGetTypeID() else { return nil }
+        // CF types are not Swift classes, so a conditional cast can never fail
+        // and Swift 6 rejects it. The CFGetTypeID guard above is the real check.
+        let app = unsafeDowncast(appRef as AnyObject, to: AXUIElement.self)
         let attributes = [kAXFocusedWindowAttribute, kAXMainWindowAttribute]
         for attribute in attributes {
             var windowRef: CFTypeRef?
-            if AXUIElementCopyAttributeValue(app, attribute as CFString, &windowRef) == .success,
-               let windowValue = windowRef {
-                return (windowValue as! AXUIElement)
-            }
+            guard AXUIElementCopyAttributeValue(app, attribute as CFString, &windowRef) == .success,
+                  let windowRef = windowRef,
+                  CFGetTypeID(windowRef) == AXUIElementGetTypeID() else { continue }
+            let window = unsafeDowncast(windowRef as AnyObject, to: AXUIElement.self)
+            return window
         }
         return nil
     }
@@ -96,15 +104,17 @@ final class WindowManager {
         for _ in 0..<24 {
             var roleRef: CFTypeRef?
             if AXUIElementCopyAttributeValue(element, kAXRoleAttribute as CFString, &roleRef) == .success,
+               let roleRef, CFGetTypeID(roleRef) == CFStringGetTypeID(),
                let role = roleRef as? String, role == "AXWindow" {
                 return element
             }
             var parentRef: CFTypeRef?
             guard AXUIElementCopyAttributeValue(element, kAXParentAttribute as CFString, &parentRef) == .success,
-                  let parentValue = parentRef else {
+                  let parentRef = parentRef,
+                  CFGetTypeID(parentRef) == AXUIElementGetTypeID() else {
                 return nil
             }
-            element = parentValue as! AXUIElement
+            element = unsafeDowncast(parentRef as AnyObject, to: AXUIElement.self)
         }
         return nil
     }
@@ -116,30 +126,60 @@ final class WindowManager {
         var sizeRef: CFTypeRef?
         guard AXUIElementCopyAttributeValue(element, kAXPositionAttribute as CFString, &positionRef) == .success,
               AXUIElementCopyAttributeValue(element, kAXSizeAttribute as CFString, &sizeRef) == .success,
-              let positionValue = positionRef, let sizeValue = sizeRef else {
+              let positionRef, let sizeRef,
+              CFGetTypeID(positionRef) == AXValueGetTypeID(),
+              CFGetTypeID(sizeRef) == AXValueGetTypeID() else {
             return nil
         }
+        let positionValue = unsafeDowncast(positionRef as AnyObject, to: AXValue.self)
+        let sizeValue = unsafeDowncast(sizeRef as AnyObject, to: AXValue.self)
         var point = CGPoint.zero
         var size = CGSize.zero
-        guard AXValueGetValue(positionValue as! AXValue, .cgPoint, &point),
-              AXValueGetValue(sizeValue as! AXValue, .cgSize, &size) else {
+        guard AXValueGetValue(positionValue, .cgPoint, &point),
+              AXValueGetValue(sizeValue, .cgSize, &size) else {
             return nil
         }
         return CGRect(origin: point, size: size)
     }
 
-    private func isFullScreen(_ element: AXUIElement) -> Bool {
-        var ref: CFTypeRef?
-        if AXUIElementCopyAttributeValue(element, "AXFullScreen" as CFString, &ref) == .success,
-           let value = ref as? Bool {
-            return value
-        }
-        return false
+    /// macOS has no public AX attribute for fullscreen state (`AXFullScreen`
+    /// does not exist). Derive it geometrically: a window whose frame covers
+    /// a whole screen (allowing for the small inset some apps leave) is
+    /// effectively fullscreen.
+    /// Internal bridge for engines that enumerate windows (Magnetic Snap).
+    func isFullScreenWindow(_ element: AXUIElement) -> Bool {
+        isFullScreen(element)
     }
 
-    private func setFullScreen(_ element: AXUIElement, _ value: Bool) {
-        AXUIElementSetAttributeValue(element, "AXFullScreen" as CFString,
-                                     (value ? kCFBooleanTrue : kCFBooleanFalse))
+    private func isFullScreen(_ element: AXUIElement) -> Bool {
+        // kAXFullScreenAttribute is the real signal for a window in Full Screen.
+        // The geometric heuristic false-positives on maximized windows (~96%
+        // screen coverage), which made every snap hotkey silently refuse.
+        var ref: CFTypeRef?
+        if AXUIElementCopyAttributeValue(element, "AXFullScreen" as CFString, &ref) == .success,
+           let flag = ref as? Bool {
+            return flag
+        }
+        guard let axFrame = frame(of: element) else { return false }
+        let rect = cocoaRect(fromAX: axFrame)
+        let screen = screen(for: rect)
+        // Only trust geometry when AX can't tell us: window fills the *entire*
+        // frame including chrome area.
+        return rect.width >= screen.frame.width - 4
+            && rect.height >= screen.frame.height - 4
+            && abs(rect.minX - screen.frame.minX) < 2
+            && abs(rect.minY - screen.frame.minY) < 2
+    }
+
+    private func setFullScreen(_ element: AXUIElement) {
+        // AXFullScreen is not a real attribute; the public toggle is the
+        // app's native fullscreen button, best effort via AX press.
+        var ref: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(element, "AXFullScreenButton" as CFString, &ref) == .success,
+              let buttonRef = ref,
+              CFGetTypeID(buttonRef) == AXUIElementGetTypeID() else { return }
+        let button = unsafeDowncast(buttonRef as AnyObject, to: AXUIElement.self)
+        AXUIElementPerformAction(button, kAXPressAction as CFString)
     }
 
     private func pid(of element: AXUIElement) -> pid_t {
@@ -167,13 +207,16 @@ final class WindowManager {
                 return "w\(windowID)"
             }
         }
-        return "p\(pid(of: element)):\(title(of: element) ?? "")"
+        // CFHash disambiguates same-app, same-title windows sharing a token/saved-frame slot.
+        return "p\(pid(of: element)):\(title(of: element) ?? ""):\(CFHash(element))"
     }
 
     private func title(of element: AXUIElement) -> String? {
         var titleRef: CFTypeRef?
-        AXUIElementCopyAttributeValue(element, kAXTitleAttribute as CFString, &titleRef)
-        return titleRef as? String
+        guard AXUIElementCopyAttributeValue(element, kAXTitleAttribute as CFString, &titleRef) == .success,
+              let titleRef, CFGetTypeID(titleRef) == CFStringGetTypeID(),
+              let title = titleRef as? String else { return nil }
+        return title
     }
 
     func debugWindowKey(_ element: AXUIElement) -> String {
@@ -187,6 +230,16 @@ final class WindowManager {
             return windowID
         }
         return nil
+    }
+
+    /// Remembers the pre-move frame for Restore, keeping the earliest one
+    /// inside a 2-minute window (matches the perform() chain semantics).
+    private func rememberFirstFrame(_ rect: CGRect, key: String) {
+        if let saved = savedFrames[key], Date().timeIntervalSince(saved.date) < 120 { return }
+        if savedFrames.count > 500 {
+            savedFrames = savedFrames.filter { Date().timeIntervalSince($0.value.date) < 120 }
+        }
+        savedFrames[key] = SavedFrame(rect: rect, date: Date())
     }
 
     func debugApply(_ cocoa: CGRect, to element: AXUIElement) {
@@ -204,10 +257,12 @@ final class WindowManager {
 
     func perform(_ action: WindowAction) {
         guard AXIsProcessTrusted() else {
+            print("Ngotak: action failed — accessibility not trusted")
             NSSound.beep()
             return
         }
         guard let window = focusedWindow() else {
+            print("Ngotak: action failed — no focused window")
             NSSound.beep()
             return
         }
@@ -221,7 +276,10 @@ final class WindowManager {
         // Actions that do not depend on a readable geometry.
         switch action {
         case .minimize:
-            AXUIElementSetAttributeValue(element, kAXMinimizedAttribute as CFString, kCFBooleanTrue)
+            if AXUIElementSetAttributeValue(element, kAXMinimizedAttribute as CFString, kCFBooleanTrue) != .success {
+                print("Ngotak: minimize failed")
+                NSSound.beep()
+            }
             return
         case .minimizeOthers:
             minimizeOthers(than: element)
@@ -242,7 +300,7 @@ final class WindowManager {
             togglePin(element)
             return
         case .toggleFullScreen:
-            setFullScreen(element, !isFullScreen(element))
+            setFullScreen(element)
             return
         case .nextSpace:
             Spaces.switchSpace(step: 1)
@@ -299,7 +357,11 @@ final class WindowManager {
             break
         }
 
-        guard let axFrame = frame(of: element) else { return }
+        guard let axFrame = frame(of: element) else {
+            print("Ngotak: action failed — cannot read window frame")
+            NSSound.beep()
+            return
+        }
         if isFullScreen(element) {
             NSSound.beep()
             return
@@ -311,7 +373,12 @@ final class WindowManager {
 
         if action == .restore {
             if let stashedEntry = stashed.removeValue(forKey: key) {
-                apply(stashedEntry.rect, to: element)
+                if isAlive(stashedEntry.element) {
+                    apply(stashedEntry.rect, to: stashedEntry.element)
+                } else {
+                    NSSound.beep()
+                }
+                savedFrames[key] = nil // the stash rect supersedes any older restore point
             } else if let saved = savedFrames[key], Date().timeIntervalSince(saved.date) < 120 {
                 if Self.debug { print("restore: key=\(key) savedCocoa=\(saved.rect)") }
                 apply(saved.rect, to: element)
@@ -323,10 +390,19 @@ final class WindowManager {
             repeats[key] = nil
             return
         }
-
         if let side = stashSide(for: action) {
             stash(element, current: current, screen: screen, side: side, key: key)
             return
+        }
+
+        // A display move on a single-screen setup is a no-op; don't consume a restore point.
+        switch action {
+        case .nextDisplay, .previousDisplay, .moveToNextDisplay, .moveToPreviousDisplay:
+            if NSScreen.screens.count <= 1 {
+                NSSound.beep()
+                return
+            }
+        default: break
         }
 
         let target: CGRect
@@ -339,12 +415,17 @@ final class WindowManager {
             target = effectiveFrame(action, screen: screen, current: current, key: key)
         }
 
+        // treatAllDisplaysAsOne zones are fractions of the union, which can
+        // land a window in the dead gap between staggered screens; keep it
+        // inside a real screen's visible frame.
+        let safeTarget = clamped(target, to: self.screen(for: target).visibleFrame)
+
         if let saved = savedFrames[key], Date().timeIntervalSince(saved.date) < 120 {
             // Keep the earliest frame in a chain of actions.
         } else {
             savedFrames[key] = SavedFrame(rect: current, date: Date())
         }
-        apply(target, to: element)
+        apply(safeTarget, to: element)
 
         if ConfigStore.shared.config.moveCursorWithWindow,
            [.nextDisplay, .previousDisplay, .moveToNextDisplay, .moveToPreviousDisplay].contains(action) {
@@ -353,6 +434,9 @@ final class WindowManager {
     }
 
     /// Rect (Cocoa coordinates) used for the drag preview.
+    /// shortcut: preview always shows stage 0 when cycleHalfSizes or custom
+    /// repetition stages are on; matching the cycled frame would require the
+    /// element here and would advance repeat state. Upgrade when previews disagree.
     func previewFrame(for action: WindowAction, screen: NSScreen) -> CGRect {
         targetFrame(action, screen: screen, current: screen.visibleFrame)
     }
@@ -363,13 +447,19 @@ final class WindowManager {
 
     /// Snaps a window to a custom area, remembering the previous frame.
     func perform(_ area: SnapArea, on element: AXUIElement?, screen: NSScreen?) {
-        guard let element, AXIsProcessTrusted(), let axFrame = frame(of: element) else { return }
+        guard let element, AXIsProcessTrusted() else {
+            NSSound.beep()
+            return
+        }
+        guard let axFrame = frame(of: element) else {
+            print("Ngotak: snap area failed — cannot read window frame")
+            NSSound.beep()
+            return
+        }
         let current = cocoaRect(fromAX: axFrame)
         let targetScreen = screen ?? self.screen(for: current)
         let key = windowKey(element)
-        if savedFrames[key] == nil {
-            savedFrames[key] = SavedFrame(rect: current, date: Date())
-        }
+        rememberFirstFrame(current, key: key)
         apply(previewFrame(for: area, screen: targetScreen), to: element)
     }
 
@@ -380,9 +470,7 @@ final class WindowManager {
         guard let axFrame = frame(of: element) else { return false }
         let current = cocoaRect(fromAX: axFrame)
         let key = windowKey(element)
-        if savedFrames[key] == nil {
-            savedFrames[key] = SavedFrame(rect: current, date: Date())
-        }
+        rememberFirstFrame(current, key: key)
         let sourceArea = self.screen(for: current).visibleFrame
         let destinationArea = screen.visibleFrame
         let target: CGRect
@@ -408,12 +496,12 @@ final class WindowManager {
     /// Applies an arbitrary target frame (used by the reticle grid and other
     /// features that compute their own frames). Remembers the previous frame
     /// for Restore.
-    func snap(_ element: AXUIElement, to target: CGRect) {
+    func snap(_ element: AXUIElement, to target: CGRect, animated: Bool = true) {
         let key = windowKey(element)
-        if let axFrame = frame(of: element), savedFrames[key] == nil {
-            savedFrames[key] = SavedFrame(rect: cocoaRect(fromAX: axFrame), date: Date())
+        if let axFrame = frame(of: element) {
+            rememberFirstFrame(cocoaRect(fromAX: axFrame), key: key)
         }
-        apply(target, to: element)
+        apply(target, to: element, animated: animated)
     }
 
     /// Predicts the frame a custom area would produce (used by the settings editor).
@@ -423,9 +511,12 @@ final class WindowManager {
 
     /// Applies a frame, optionally animating from the current frame.
     /// Rapid successive applies cancel the in-flight animation.
-    func apply(_ cocoa: CGRect, to element: AXUIElement) {
+    /// `animated: false` forces the immediate verified path (magnetic-snap per-feature toggle).
+    func apply(_ cocoa: CGRect, to element: AXUIElement, animated: Bool = true) {
         let config = ConfigStore.shared.config
-        guard config.moveAnimationsEnabled,
+        guard animated,
+              !Theme.Motion.isReduced,
+              config.moveAnimationsEnabled,
               config.moveAnimationDuration > 0.02,
               let axFrame = frame(of: element) else {
             applyImmediately(cocoa, to: element)
@@ -436,8 +527,11 @@ final class WindowManager {
             applyImmediately(cocoa, to: element)
             return
         }
-        animationToken += 1
-        let token = animationToken
+        // AXUIElement wrappers are recreated per call, so tokens keyed by
+        // object identity would never cancel a prior animation on the same window.
+        let animationKey = windowKey(element)
+        animationTokens[animationKey, default: 0] += 1
+        let token = animationTokens[animationKey] ?? 0
         let steps = 8
         let duration = config.moveAnimationDuration
         for i in 1...steps {
@@ -448,9 +542,12 @@ final class WindowManager {
                               height: from.height + (cocoa.height - from.height) * t)
             let last = i == steps
             DispatchQueue.main.asyncAfter(deadline: .now() + duration * Double(i) / Double(steps)) {
-                guard token == self.animationToken else { return }
+                guard token == (self.animationTokens[animationKey] ?? 0) else { return }
                 if last {
                     self.applyImmediately(rect, to: element)
+                    if self.animationTokens[animationKey] == token {
+                        self.animationTokens.removeValue(forKey: animationKey)
+                    }
                 } else {
                     // Single write per frame; the final step does the verified apply.
                     self.setAX(rect, on: element)
@@ -483,13 +580,16 @@ final class WindowManager {
             return
         }
         // Grow/shrink first (some apps clamp a resize against the current screen
-        // edge), then reposition, then apply the final size. Retry briefly
-        // because a few apps drop the first geometry request.
-        for _ in 0..<3 {
+        // edge), then reposition, then apply the final size. One short retry
+        // for apps that drop the first geometry request.
+        var matched = false
+        for attempt in 0..<2 {
             AXUIElementSetAttributeValue(element, kAXSizeAttribute as CFString, sizeValue)
             AXUIElementSetAttributeValue(element, kAXPositionAttribute as CFString, positionValue)
             AXUIElementSetAttributeValue(element, kAXSizeAttribute as CFString, sizeValue)
-            usleep(80_000)
+            if attempt == 0 {
+                usleep(80_000)
+            }
             if let applied = frame(of: element) {
                 let current = cocoaRect(fromAX: applied)
                 let matches = abs(current.minX - cocoa.minX) < 2
@@ -500,10 +600,16 @@ final class WindowManager {
                     print("apply attempt ->", current, "target", cocoa, "match", matches)
                 }
                 if matches {
+                    matched = true
                     NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now)
                     break
                 }
             }
+        }
+        if !matched {
+            // Some windows clamp their own size or reject AX writes. Never let
+            // that look like success; the caller/beep path can surface it.
+            print("Ngotak: AX geometry not applied — target \(cocoa)")
         }
     }
 
@@ -552,7 +658,13 @@ final class WindowManager {
         }
 
         let stage = repeats[key]?.stage ?? 0
-        let fraction: CGFloat = [0.5, 2.0 / 3.0, 1.0 / 3.0][stage]
+        lastStagedAction = action
+        let fraction: CGFloat
+        switch stage % 3 { // belt-and-braces: never index out of bounds even if repeats corrupt
+        case 1: fraction = 2.0 / 3.0
+        case 2: fraction = 1.0 / 3.0
+        default: fraction = 0.5
+        }
         let rect: CGRect
         switch action {
         case .leftHalf:
@@ -693,9 +805,9 @@ final class WindowManager {
 
         // Adjust
         case .larger:
-            return scaled(current, by: 0.9, in: visible)
-        case .smaller:
             return scaled(current, by: 1.1, in: visible)
+        case .smaller:
+            return scaled(current, by: 0.9, in: visible)
         case .moveLeft:
             return offset(current, dx: -48, dy: 0, in: visible)
         case .moveRight:
@@ -766,14 +878,7 @@ final class WindowManager {
     }
 
     private func clamped(_ rect: CGRect, to bounds: CGRect) -> CGRect {
-        var result = rect
-        result.size.width = min(result.width, bounds.width)
-        result.size.height = min(result.height, bounds.height)
-        if result.minX < bounds.minX { result.origin.x = bounds.minX }
-        if result.maxX > bounds.maxX { result.origin.x = bounds.maxX - result.width }
-        if result.minY < bounds.minY { result.origin.y = bounds.minY }
-        if result.maxY > bounds.maxY { result.origin.y = bounds.maxY - result.height }
-        return result
+        WindowGeometry.clamp(rect, to: bounds)
     }
 
     func screen(for cocoaRect: CGRect) -> NSScreen {
@@ -787,7 +892,9 @@ final class WindowManager {
                                 current: CGRect,
                                 from screen: NSScreen,
                                 resize: Bool) -> CGRect {
-        let screens = NSScreen.screens.sorted { $0.frame.minX < $1.frame.minX }
+        let screens = NSScreen.screens.sorted {
+            ($0.frame.minX, $0.frame.minY) < ($1.frame.minX, $1.frame.minY)
+        }
         guard screens.count > 1,
               let index = screens.firstIndex(where: { $0 === screen }) else {
             return current
@@ -964,12 +1071,20 @@ final class WindowManager {
         TodoStore.shared.add("Parked (\(side)): \(item)")
     }
 
+    /// True when the window's owning process still exists. Stash/restore
+    /// state must not keep dead AX elements alive or write to them.
+    private func isAlive(_ element: AXUIElement) -> Bool {
+        var pid: pid_t = 0
+        AXUIElementGetPid(element, &pid)
+        guard pid > 0 else { return false }
+        return NSRunningApplication(processIdentifier: pid) != nil
+    }
+
     func unstashAll() {
-        let entries = stashed
-        stashed.removeAll()
-        for (_, entry) in entries {
+        for (_, entry) in stashed where isAlive(entry.element) {
             apply(entry.rect, to: entry.element)
         }
+        stashed.removeAll()
     }
 
     // MARK: Other windows / apps
@@ -1093,7 +1208,7 @@ final class WindowManager {
     func apply(_ layout: WindowLayout, forDisplays ids: Set<String>) {
         let filtered = WindowLayout(id: layout.id,
                                     name: layout.name,
-                                    windows: layout.windows.filter { $0.displayID.map(ids.contains) ?? false },
+                                    windows: layout.windows.filter { $0.displayID.map(ids.contains) ?? true },
                                     perDisplayLayouts: layout.perDisplayLayouts,
                                     appRules: layout.appRules,
                                     createdAt: layout.createdAt,
@@ -1126,12 +1241,20 @@ final class WindowManager {
                 ?? windows.first { regexMatches($0, pattern: item.title) }
                 ?? windows[0]
 
+            if isFullScreen(window) {
+                print("Ngotak: layout apply skipped fullscreen window of", item.bundleID)
+                continue
+            }
+
             let screen: NSScreen
             if let id = item.displayID, let number = UInt32(id),
                let match = NSScreen.screens.first(where: { displayNumber(for: $0) == number }) {
                 screen = match
+            } else if let main = NSScreen.main ?? NSScreen.screens.first {
+                screen = main
             } else {
-                screen = NSScreen.main ?? NSScreen.screens[0]
+                print("Ngotak: layout apply skipped — no displays available")
+                continue
             }
             let visible = screen.visibleFrame
             let rect = CGRect(x: visible.minX + CGFloat(item.x) * visible.width,
@@ -1139,7 +1262,6 @@ final class WindowManager {
                               width: CGFloat(item.width) * visible.width,
                               height: CGFloat(item.height) * visible.height)
             apply(clamped(rect, to: visible), to: window)
-            usleep(30_000)
         }
     }
 

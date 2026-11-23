@@ -1,0 +1,22 @@
+Copyright (c) 2026 the Ngotak authors. All rights reserved.
+
+STATUS: NO LICENSE HAS BEEN SELECTED YET.
+
+This file exists so that the repository's default legal position is explicit:
+with no license grant, the code is all rights reserved, and nobody may copy,
+modify, or redistribute it beyond what copyright law allows.
+
+This is a release blocker for public distribution. Before publishing a public
+repository or binary release, the release owner must choose a license and
+replace this file with the chosen license text. Candidates that fit a native
+macOS utility:
+
+- MIT — permissive, simple, widely understood
+- Apache-2.0 — permissive with an explicit patent grant
+- GPL-3.0 — copyleft
+
+Do not publish a release while this placeholder is in place.
+
+Third-party notices: Ngotak has no third-party dependencies. It uses only
+Apple system frameworks. It is an independent clean-room implementation and is
+not affiliated with Rectangle, Rectangle Pro, or any other window manager.

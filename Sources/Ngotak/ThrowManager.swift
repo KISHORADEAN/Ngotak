@@ -72,7 +72,8 @@ final class ThrowManager {
     func tryThrow(window: AXUIElement,
                   velocity: CGVector,
                   screens: [NSScreen],
-                  config: Config) -> Bool {
+                  config: Config,
+                  modifiers: NSEvent.ModifierFlags) -> Bool {
         guard config.throwEnabled else { return false }
 
         let speed = sqrt(velocity.dx * velocity.dx + velocity.dy * velocity.dy)
@@ -91,10 +92,14 @@ final class ThrowManager {
         }
 
         // Determine if long throw (keep size/position, like moveToDisplay) or regular throw (fill).
+        // Flags come from the event, not live global state: the user may have
+        // released ⌘ before mouse-up and silently flip the mode.
         let isLongThrow = config.longThrowModifier &&
-                          NSEvent.modifierFlags.contains(.command)
+                          modifiers.contains(.command)
 
-        windowManager.moveToDisplay(window, to: destScreen, resize: !isLongThrow)
+        guard windowManager.moveToDisplay(window, to: destScreen, resize: !isLongThrow) else {
+            return false
+        }
 
         // Haptic feedback on landing
         if config.throwHaptic {
@@ -119,12 +124,18 @@ final class ThrowManager {
             let sorted = screens.sorted { $0.frame.minX < $1.frame.minX }
             guard let index = sorted.firstIndex(where: { $0 === source }) else { return nil }
             let step = velocity.dx >= 0 ? 1 : -1
-            return sorted[(index + step + sorted.count) % sorted.count]
+            // A flick off the last display stays put: wrapping to the opposite
+            // display sent windows flying the wrong way.
+            let dest = max(0, min(index + step, sorted.count - 1))
+            guard dest != index else { return nil }
+            return sorted[dest]
         } else {
             let sorted = screens.sorted { $0.frame.minY < $1.frame.minY }
             guard let index = sorted.firstIndex(where: { $0 === source }) else { return nil }
             let step = velocity.dy >= 0 ? 1 : -1
-            return sorted[(index + step + sorted.count) % sorted.count]
+            let dest = max(0, min(index + step, sorted.count - 1))
+            guard dest != index else { return nil }
+            return sorted[dest]
         }
     }
 }

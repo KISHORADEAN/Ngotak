@@ -15,6 +15,7 @@ final class MouseTriggerManager {
     private var modifierPressTimes: [UInt: Date] = [:]
     private var activeModifiers: NSEvent.ModifierFlags = []
     private var hasFiredForCurrentPress: Set<UInt> = []
+    private var holdTimer: Timer?
 
     private init() {}
 
@@ -48,6 +49,8 @@ final class MouseTriggerManager {
         modifierPressTimes.removeAll()
         activeModifiers = []
         hasFiredForCurrentPress.removeAll()
+        holdTimer?.invalidate()
+        holdTimer = nil
     }
 
     func restart() {
@@ -61,9 +64,9 @@ final class MouseTriggerManager {
         // We only care about button down events
         guard isDown else { return }
 
-        // Button mapping: 0=left, 1=right, 2=middle, 3=button4, 4=button5, etc.
-        // NSEvent uses: left=0, right=1, middle=2 (for otherMouse), then 3, 4, 5...
-        // For shortcuts we use: 1=left, 2=right, 3=middle, 4=button4, 5=button5...
+        // Button mapping: shortcuts use 2=right, 3=middle, 4=button4, 5=button5...
+        // NSEvent delivers otherMouse* with a 0-based buttonNumber for buttons ≥3
+        // (middle = 0, button4 = 1, ...), hence the +3 shift here.
         let shortcutButtonNumber: Int
         if event.type == .rightMouseDown {
             // Right click - only trigger if enabled
@@ -122,19 +125,19 @@ final class MouseTriggerManager {
                     comboPressTime = press
                 }
             }
+            let key = String(activeCombo.rawValue)
             if now.timeIntervalSince(comboPressTime) >= config.modifierOnlyDelay {
-                if !hasFiredForCurrentPress.contains(activeCombo.rawValue) {
-                    // Check if this combo is configured
-                    let key = String(activeCombo.rawValue)
-                    if let actionRaw = config.modifierOnlyTriggers[key],
-                       let action = WindowAction(rawValue: actionRaw) {
-                        hasFiredForCurrentPress.insert(activeCombo.rawValue)
-                        DispatchQueue.main.async { [weak self] in
-                            self?.onAction?(action)
-                        }
-                    }
-                }
+                fireIfStillHeld(combo: activeCombo, comboKey: key, config: config)
+            } else {
+                // No more flagsChanged events arrive while modifiers are held, so
+                // the hold-time check would never re-run on its own. Schedule a
+                // one-shot timer for when the delay elapses (re-validated on fire).
+                scheduleHoldTimer(combo: activeCombo, comboKey: key,
+                                  fireAt: comboPressTime.addingTimeInterval(config.modifierOnlyDelay))
             }
+        } else {
+            holdTimer?.invalidate()
+            holdTimer = nil
         }
 
         // Clean up released modifiers
@@ -144,6 +147,34 @@ final class MouseTriggerManager {
             hasFiredForCurrentPress.remove(modifier.rawValue)
         }
 
+        // Once every modifier is released, all combos may fire again. Combo
+        // raw values never match single-flag raws, so the per-modifier
+        // cleanup above could never clear them — combos fired only once.
+        if modifierFlags.isEmpty {
+            hasFiredForCurrentPress.removeAll()
+        }
+
         activeModifiers = modifierFlags
+    }
+
+    private func scheduleHoldTimer(combo: NSEvent.ModifierFlags, comboKey: String, fireAt: Date) {
+        holdTimer?.invalidate()
+        let delay = max(0.05, fireAt.timeIntervalSinceNow)
+        holdTimer = Timer.scheduledTimer(withTimeInterval: delay, repeats: false) { [weak self] _ in
+            self?.fireIfStillHeld(combo: combo, comboKey: comboKey,
+                                  config: ConfigStore.shared.config)
+        }
+    }
+
+    private func fireIfStillHeld(combo: NSEvent.ModifierFlags, comboKey: String, config: Config) {
+        guard !hasFiredForCurrentPress.contains(combo.rawValue),
+              activeModifiers == combo else { return }
+        if let actionRaw = config.modifierOnlyTriggers[comboKey],
+           let action = WindowAction(rawValue: actionRaw) {
+            hasFiredForCurrentPress.insert(combo.rawValue)
+            DispatchQueue.main.async { [weak self] in
+                self?.onAction?(action)
+            }
+        }
     }
 }

@@ -30,6 +30,29 @@ struct LayoutWindow: Codable, Equatable {
         self.windowIndex = windowIndex
         self.isMainWindow = isMainWindow
     }
+
+    /// Fields added after the first release must not make older layout files
+    /// undecodable — synthesized Decodable would throw and `load()` would
+    /// silently drop every saved layout.
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        bundleID = try c.decode(String.self, forKey: .bundleID)
+        title = try c.decode(String.self, forKey: .title)
+        appWindowTitle = try c.decodeIfPresent(String.self, forKey: .appWindowTitle) ?? title
+        x = try c.decode(Double.self, forKey: .x)
+        y = try c.decode(Double.self, forKey: .y)
+        width = try c.decode(Double.self, forKey: .width)
+        height = try c.decode(Double.self, forKey: .height)
+        // Hand-edited/corrupt files must not carry NaN into AX or the UI.
+        if !x.isFinite { x = 0 }
+        if !y.isFinite { y = 0 }
+        width = width.isFinite ? max(min(width, 2), 0.05) : 0.5
+        height = height.isFinite ? max(min(height, 2), 0.05) : 0.5
+        displayID = try c.decodeIfPresent(String.self, forKey: .displayID)
+        displayName = try c.decodeIfPresent(String.self, forKey: .displayName)
+        windowIndex = try c.decodeIfPresent(Int.self, forKey: .windowIndex) ?? 0
+        isMainWindow = try c.decodeIfPresent(Bool.self, forKey: .isMainWindow) ?? false
+    }
 }
 
 /// Per-app layout rules for customizing how an app's windows are restored.
@@ -80,6 +103,19 @@ struct WindowLayout: Codable, Equatable, Identifiable {
         self.createdAt = createdAt
         self.cycleIndex = cycleIndex
     }
+
+    /// Same backward-compatibility rule as `LayoutWindow`: older files lack
+    /// the per-display and cycle fields; decode must not throw.
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(UUID.self, forKey: .id)
+        name = try c.decode(String.self, forKey: .name)
+        windows = try c.decode([LayoutWindow].self, forKey: .windows)
+        perDisplayLayouts = try c.decodeIfPresent([String: [LayoutWindow]].self, forKey: .perDisplayLayouts) ?? [:]
+        appRules = try c.decodeIfPresent([String: AppLayoutRule].self, forKey: .appRules) ?? [:]
+        createdAt = try c.decode(Date.self, forKey: .createdAt)
+        cycleIndex = try c.decodeIfPresent(Int.self, forKey: .cycleIndex) ?? 0
+    }
 }
 
 /// Auto-restore strictness level
@@ -119,54 +155,60 @@ final class LayoutStore {
         let fileManager = FileManager.default
         let base = fileManager.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("Ngotak", isDirectory: true)
-        try? fileManager.createDirectory(at: base, withIntermediateDirectories: true)
+        try? fileManager.createDirectory(at: base, withIntermediateDirectories: true,
+                                         attributes: [.posixPermissions: 0o700])
         fileURL = base.appendingPathComponent("layouts.json")
-        windowManager = WindowManager()
+        windowManager = WindowManager.shared
         load()
         migrateLegacyLayouts()
     }
 
     private func load() {
-        guard let data = try? Data(contentsOf: fileURL),
-              let decoded = try? JSONDecoder().decode([WindowLayout].self, from: data) else { return }
-        layouts = decoded
+        guard let data = try? Data(contentsOf: fileURL) else { return }
+        do {
+            layouts = try JSONDecoder().decode([WindowLayout].self, from: data)
+        } catch {
+            // Keep the unreadable file for recovery instead of overwriting it.
+            let bak = fileURL.appendingPathExtension("corrupt-\(Int(Date().timeIntervalSince1970))")
+            try? FileManager.default.moveItem(at: fileURL, to: bak)
+            print("Ngotak: layouts.json was unreadable; moved to \(bak.lastPathComponent)")
+            layouts = []
+        }
     }
 
     private func persist() {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        if let data = try? encoder.encode(layouts) {
-            try? data.write(to: fileURL, options: .atomic)
+        do {
+            let data = try encoder.encode(layouts)
+            try data.write(to: fileURL, options: .atomic)
+            try? FileManager.default.setAttributes([.posixPermissions: 0o600],
+                                                   ofItemAtPath: fileURL.path)
+            onChange?()
+        } catch {
+            print("Ngotak: layouts save failed: \(error)")
         }
-        onChange?()
     }
     
     private func migrateLegacyLayouts() {
         var needsPersist = false
         for i in layouts.indices {
-            // Ensure perDisplayLayouts is populated from flat windows list
-            if layouts[i].perDisplayLayouts.isEmpty && !layouts[i].windows.isEmpty {
-                var perDisplay: [String: [LayoutWindow]] = [:]
-                for window in layouts[i].windows {
-                    let key = window.displayID ?? "unknown"
-                    perDisplay[key, default: []].append(window)
+            var windows = layouts[i].windows
+            for indices in Dictionary(grouping: windows.indices,
+                                      by: { windows[$0].bundleID }).values {
+                let sorted = indices.sorted { windows[$0].title < windows[$1].title }
+                for (index, j) in sorted.enumerated()
+                where windows[j].windowIndex != index || windows[j].isMainWindow != (index == 0) {
+                    windows[j].windowIndex = index
+                    windows[j].isMainWindow = (index == 0)
                 }
+            }
+            let perDisplay = Dictionary(grouping: windows,
+                                        by: { $0.displayID ?? "unknown" })
+            if windows != layouts[i].windows || layouts[i].perDisplayLayouts != perDisplay {
+                layouts[i].windows = windows
                 layouts[i].perDisplayLayouts = perDisplay
                 needsPersist = true
-            }
-            // Ensure windowIndex is set
-            for appWindows in Dictionary(grouping: layouts[i].windows, by: { $0.bundleID }).values {
-                let sorted = appWindows.sorted { $0.title < $1.title }
-                for (index, window) in sorted.enumerated() {
-                    if let idx = layouts[i].windows.firstIndex(where: {
-                        $0.bundleID == window.bundleID && $0.title == window.title
-                            && $0.displayID == window.displayID && $0.windowIndex != index
-                    }) {
-                        layouts[i].windows[idx].windowIndex = index
-                        layouts[i].windows[idx].isMainWindow = (index == 0)
-                        needsPersist = true
-                    }
-                }
             }
         }
         if needsPersist { persist() }
@@ -177,32 +219,40 @@ final class LayoutStore {
     func saveLayout(named name: String, options: CaptureOptions = CaptureOptions()) -> WindowLayout? {
         let windows = windowManager.captureWindows(options: options)
         guard !windows.isEmpty else { return nil }
-        
-        // Group by display
+
+        // Assign windowIndex per app via direct index assignment (no title
+        // search): the old firstIndex(where:) predicate could not match
+        // index 0 and hit the wrong window on duplicate titles.
+        var indexedWindows = windows
+        for indices in Dictionary(grouping: windows.indices,
+                                  by: { windows[$0].bundleID }).values {
+            let sorted = indices.sorted { windows[$0].title < windows[$1].title }
+            for (index, i) in sorted.enumerated() {
+                indexedWindows[i].windowIndex = index
+                indexedWindows[i].isMainWindow = (index == 0)
+            }
+        }
+
+        let baseName = name.isEmpty ? "Layout \(layouts.count + 1)" : name
+        var candidate: String
+        if layouts.contains(where: { $0.name == baseName }) {
+            var suffix = 2
+            repeat { candidate = "\(baseName) \(suffix)"; suffix += 1 }
+            while layouts.contains(where: { $0.name == candidate })
+        } else {
+            candidate = baseName
+        }
+
+        // Group by display, after index assignment so the two storages agree.
         var perDisplay: [String: [LayoutWindow]] = [:]
-        for window in windows {
+        for window in indexedWindows {
             let key = window.displayID ?? "unknown"
             perDisplay[key, default: []].append(window)
         }
-        
-        // Assign windowIndex per app
-        var indexedWindows = windows
-        for appWindows in Dictionary(grouping: windows, by: { $0.bundleID }).values {
-            let sorted = appWindows.sorted { $0.title < $1.title }
-            for (index, window) in sorted.enumerated() {
-                if let idx = indexedWindows.firstIndex(where: {
-                    $0.bundleID == window.bundleID && $0.title == window.title
-                        && $0.displayID == window.displayID && $0.windowIndex != index
-                }) {
-                    indexedWindows[idx].windowIndex = index
-                    indexedWindows[idx].isMainWindow = (index == 0)
-                }
-            }
-        }
-        
+
         let layout = WindowLayout(
             id: UUID(),
-            name: name.isEmpty ? "Layout \(layouts.count + 1)" : name,
+            name: candidate,
             windows: indexedWindows,
             perDisplayLayouts: perDisplay,
             appRules: [:],
@@ -281,7 +331,7 @@ final class LayoutStore {
         
         // Find current cycle index or start from 0
         var nextIndex = 0
-        if let lastApplied = layouts.first(where: { $0.cycleIndex > 0 }),
+        if let lastApplied = matching.first(where: { $0.cycleIndex > 0 }),
            let currentIndex = matching.firstIndex(where: { $0.id == lastApplied.id }) {
             nextIndex = (currentIndex + 1) % matching.count
         }
@@ -304,7 +354,7 @@ final class LayoutStore {
         guard !matching.isEmpty else { return nil }
         
         var prevIndex = matching.count - 1
-        if let lastApplied = layouts.first(where: { $0.cycleIndex > 0 }),
+        if let lastApplied = matching.first(where: { $0.cycleIndex > 0 }),
            let currentIndex = matching.firstIndex(where: { $0.id == lastApplied.id }) {
             prevIndex = (currentIndex - 1 + matching.count) % matching.count
         }

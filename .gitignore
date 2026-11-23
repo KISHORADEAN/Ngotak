@@ -2,3 +2,11 @@
 dist/
 build/
 .DS_Store
+.vscode/
+*.xcuserstate
+xcuserdata/
+DerivedData/
+.env
+*.p12
+*.mobileprovision
+*.provisionprofile

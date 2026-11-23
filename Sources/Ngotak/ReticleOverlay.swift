@@ -51,7 +51,16 @@ private final class ReticleWindow: NSWindow {
 
     func update(frame: CGRect, zones: [ReticleZone], highlightedIndex: Int?, opacity: Double) {
         setFrame(frame, display: false)
-        content.update(zones: zones, highlightedIndex: highlightedIndex, opacity: opacity)
+        // Zones are in absolute screen coordinates; the view draws in local
+        // coordinates. Subtract the window origin once here (this file), not
+        // in the draw loop, so off-origin displays render correctly.
+        let localZones = zones.map { zone in
+            ReticleZone(rect: zone.rect.offsetBy(dx: -frame.minX, dy: -frame.minY),
+                        label: zone.label,
+                        isCustom: zone.isCustom,
+                        snapArea: zone.snapArea)
+        }
+        content.update(zones: localZones, highlightedIndex: highlightedIndex, opacity: opacity)
     }
 
     func updateHighlight(_ highlightedIndex: Int?) {
@@ -111,7 +120,7 @@ private final class ReticleContentView: NSView {
             let labelRect = zone.rect.insetBy(dx: 4, dy: 2)
             let attributes: [NSAttributedString.Key: Any] = [
                 .font: NSFont.systemFont(ofSize: 10, weight: .medium),
-                .foregroundColor: (index == highlightedIndex ? NSColor.labelColor : NSColor.secondaryLabelColor).withAlphaComponent(opacity * 1.2)
+                .foregroundColor: (index == highlightedIndex ? NSColor.labelColor : NSColor.secondaryLabelColor).withAlphaComponent(min(1.0, opacity * 1.2))
             ]
             let string = NSAttributedString(string: zone.label, attributes: attributes)
             let stringSize = string.size()

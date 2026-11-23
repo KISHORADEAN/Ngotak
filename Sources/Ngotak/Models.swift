@@ -434,6 +434,21 @@ struct Shortcut: Codable, Equatable {
         self.mouseButton = mouseButton
     }
 
+    /// Hand-edited configs can carry device-dependent flag bits; the synthesized
+    /// decoder would keep them, breaking dedup and event-side comparisons.
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        keyCode = try container.decode(UInt16.self, forKey: .keyCode)
+        modifiers = (try container.decodeIfPresent(UInt.self, forKey: .modifiers) ?? 0)
+            & NSEvent.ModifierFlags.deviceIndependentFlagsMask.rawValue
+        keyLabel = try container.decodeIfPresent(String.self, forKey: .keyLabel) ?? ""
+        mouseButton = try container.decodeIfPresent(Int.self, forKey: .mouseButton)
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case keyCode, modifiers, keyLabel, mouseButton
+    }
+
     var flags: NSEvent.ModifierFlags {
         NSEvent.ModifierFlags(rawValue: modifiers)
     }
@@ -502,7 +517,7 @@ enum ReticleGrid: String, CaseIterable, Codable {
     case areasOnly = "Custom Areas Only"
     case grid2x2 = "2×2 Grid"
     case grid3x3 = "3×3 Grid"
-    case quarters = "Quarters (4×1)"
+    case quarters = "Quarters (4 × 1)"
     case all = "All Grids + Areas"
 
     var title: String { rawValue }
@@ -550,6 +565,23 @@ struct SnapArea: Codable, Equatable, Identifiable {
         self.orientation = orientation
     }
 
+    /// Imported/hand-edited JSON can carry out-of-range fractions; clamp on
+    /// decode so one bad value cannot poison every save (NaN would make
+    /// JSONEncoder throw and silently kill persistence).
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(UUID.self, forKey: .id)
+        name = try c.decode(String.self, forKey: .name)
+        x = min(max(try c.decode(Double.self, forKey: .x), 0), 1)
+        y = min(max(try c.decode(Double.self, forKey: .y), 0), 1)
+        width = min(max(try c.decode(Double.self, forKey: .width), 0.02), 1)
+        height = min(max(try c.decode(Double.self, forKey: .height), 0.02), 1)
+        if x + width > 1 { width = 1 - x }
+        if y + height > 1 { height = 1 - y }
+        displayID = try c.decodeIfPresent(String.self, forKey: .displayID)
+        orientation = (try? c.decode(SnapOrientation.self, forKey: .orientation)) ?? .any
+    }
+
     func rect(in visibleFrame: CGRect) -> CGRect {
         CGRect(x: visibleFrame.minX + visibleFrame.width * CGFloat(x),
                y: visibleFrame.minY + visibleFrame.height * CGFloat(y),
@@ -559,6 +591,54 @@ struct SnapArea: Codable, Equatable, Identifiable {
 
     func contains(_ point: CGPoint, in visibleFrame: CGRect) -> Bool {
         rect(in: visibleFrame).insetBy(dx: -2, dy: -2).contains(point)
+    }
+}
+
+// MARK: - Magnetic Snap
+
+/// Magnetic Snap behavior. Additive config — old configs decode unchanged.
+/// Clamp-on-decode (no throws) like SnapArea.
+struct MagneticSnapConfig: Codable, Equatable {
+    var enabled: Bool = false
+    var displayEdgeDistance: Double = 24
+    var windowDistance: Double = 32
+    var strength: Double = 0.65
+    var animate: Bool = true
+    var showIndicator: Bool = true
+    var includeCenters: Bool = true
+    var excludeFixedSizeWindows: Bool = true
+    var excludedApps: [String] = []
+
+    init() {}
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        enabled = (try? c.decode(Bool.self, forKey: .enabled)) ?? false
+        displayEdgeDistance = Self.clampDistance(
+            (try? c.decode(Double.self, forKey: .displayEdgeDistance)) ?? 24)
+        windowDistance = Self.clampDistance(
+            (try? c.decode(Double.self, forKey: .windowDistance)) ?? 32)
+        strength = Self.clamp01((try? c.decode(Double.self, forKey: .strength)) ?? 0.65)
+        animate = (try? c.decode(Bool.self, forKey: .animate)) ?? true
+        showIndicator = (try? c.decode(Bool.self, forKey: .showIndicator)) ?? true
+        includeCenters = (try? c.decode(Bool.self, forKey: .includeCenters)) ?? true
+        excludeFixedSizeWindows = (try? c.decode(Bool.self, forKey: .excludeFixedSizeWindows)) ?? true
+        excludedApps = (try? c.decode([String].self, forKey: .excludedApps)) ?? []
+    }
+
+    private static func clampDistance(_ value: Double) -> Double {
+        guard value.isFinite else { return 24 }
+        return min(max(value, 4), 200)
+    }
+
+    private static func clamp01(_ value: Double) -> Double {
+        guard value.isFinite else { return 0.65 }
+        return min(max(value, 0), 1)
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case enabled, displayEdgeDistance, windowDistance, strength
+        case animate, showIndicator, includeCenters, excludeFixedSizeWindows, excludedApps
     }
 }
 
@@ -624,6 +704,12 @@ struct Config: Codable {
     var modifierOnlyDelay: Double
     var modifierOnlyTriggers: [String: String]
 
+    // Magnetic Snap
+    var magneticSnap: MagneticSnapConfig
+
+    // Local intelligence (recommendation-only)
+    var intelligence: IntelligenceSettings
+
     static func defaultShortcuts() -> [String: Shortcut] {
         var shortcuts: [String: Shortcut] = [:]
         for action in WindowAction.allCases {
@@ -683,7 +769,9 @@ struct Config: Codable {
                rightClickTriggerEnabled: false,
                modifierOnlyEnabled: false,
                modifierOnlyDelay: 0.35,
-               modifierOnlyTriggers: [:])
+               modifierOnlyTriggers: [:],
+               magneticSnap: MagneticSnapConfig(),
+               intelligence: IntelligenceSettings())
     }
 
     init(shortcuts: [String: Shortcut], dragToSnapEnabled: Bool, dragModifiers: UInt,
@@ -709,7 +797,9 @@ struct Config: Codable {
          appRules: [AppRule] = [],
          mouseTriggersEnabled: Bool = false, rightClickTriggerEnabled: Bool = false,
          modifierOnlyEnabled: Bool = false, modifierOnlyDelay: Double = 0.35,
-         modifierOnlyTriggers: [String: String] = [:]) {
+         modifierOnlyTriggers: [String: String] = [:],
+         magneticSnap: MagneticSnapConfig = MagneticSnapConfig(),
+         intelligence: IntelligenceSettings = IntelligenceSettings()) {
         self.shortcuts = shortcuts
         self.dragToSnapEnabled = dragToSnapEnabled
         self.dragModifiers = dragModifiers
@@ -755,6 +845,8 @@ struct Config: Codable {
         self.modifierOnlyEnabled = modifierOnlyEnabled
         self.modifierOnlyDelay = modifierOnlyDelay
         self.modifierOnlyTriggers = modifierOnlyTriggers
+        self.magneticSnap = magneticSnap
+        self.intelligence = intelligence
     }
 
     init(from decoder: Decoder) throws {
@@ -806,6 +898,29 @@ struct Config: Codable {
         modifierOnlyEnabled = try container.decodeIfPresent(Bool.self, forKey: .modifierOnlyEnabled) ?? false
         modifierOnlyDelay = try container.decodeIfPresent(Double.self, forKey: .modifierOnlyDelay) ?? 0.35
         modifierOnlyTriggers = try container.decodeIfPresent([String: String].self, forKey: .modifierOnlyTriggers) ?? [:]
+        magneticSnap = (try? container.decode(MagneticSnapConfig.self, forKey: .magneticSnap)) ?? MagneticSnapConfig()
+        intelligence = (try? container.decode(IntelligenceSettings.self, forKey: .intelligence)) ?? IntelligenceSettings()
+
+        // Imported/hand-edited configs may hold out-of-range or NaN values;
+        // clamp here so one bad number cannot silently kill every later save.
+        gap = max(0, min(gap, 200))
+        gapLeft = max(0, gapLeft); gapRight = max(0, gapRight)
+        gapTop = max(0, gapTop); gapBottom = max(0, gapBottom)
+        gapNotch = max(0, gapNotch)
+        stashTabsPerSide = max(1, min(stashTabsPerSide, 3))
+        throwVelocityThreshold = max(0, throwVelocityThreshold)
+        todoSidebarWidth = max(120, min(todoSidebarWidth, 600))
+        reticleOpacity = max(0, min(reticleOpacity, 1))
+        moveAnimationDuration = max(0, moveAnimationDuration)
+        menuBarIconSize = max(10, min(menuBarIconSize, 28))
+        modifierOnlyDelay = max(0, modifierOnlyDelay)
+        if !Double(gap).isFinite || !Double(throwVelocityThreshold).isFinite
+            || !Double(todoSidebarWidth).isFinite || !Double(reticleOpacity).isFinite
+            || !Double(moveAnimationDuration).isFinite || !Double(menuBarIconSize).isFinite
+            || !Double(modifierOnlyDelay).isFinite {
+            throw DecodingError.dataCorrupted(
+                .init(codingPath: container.codingPath, debugDescription: "Non-finite numeric value in config"))
+        }
     }
 
     /// Effective inset for each edge (already halved so neighbouring windows
@@ -827,37 +942,68 @@ final class ConfigStore {
     var onChange: (() -> Void)?
 
     private let fileURL: URL
+    private var onChangeWorkItem: DispatchWorkItem?
 
-    private init() {
+    private convenience init() {
+        self.init(baseDirectory: nil)
+    }
+
+    /// Injectable base directory so tests can use an isolated store.
+    init(baseDirectory: URL?) {
         let fileManager = FileManager.default
-        let base = fileManager.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        let base = baseDirectory ?? fileManager.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("Ngotak", isDirectory: true)
-        try? fileManager.createDirectory(at: base, withIntermediateDirectories: true)
+        try? fileManager.createDirectory(at: base, withIntermediateDirectories: true,
+                                         attributes: [.posixPermissions: 0o700])
         fileURL = base.appendingPathComponent("config.json")
 
-        if let data = try? Data(contentsOf: fileURL),
-           let stored = try? JSONDecoder().decode(Config.self, from: data) {
-            config = stored
+        if let data = try? Data(contentsOf: fileURL) {
+            if let stored = try? JSONDecoder().decode(Config.self, from: data) {
+                config = stored
+            } else {
+                // Corrupt config: keep it for recovery instead of letting the
+                // next save overwrite the only copy with defaults.
+                let bak = fileURL.appendingPathExtension("corrupt-\(Int(Date().timeIntervalSince1970))")
+                try? FileManager.default.moveItem(at: fileURL, to: bak)
+                print("Ngotak: config.json was unreadable; moved to \(bak.lastPathComponent) and reset to defaults")
+                config = Config.makeDefault()
+            }
         } else {
             config = Config.makeDefault()
         }
+    }
+
+    deinit {
+        onChangeWorkItem?.cancel()
     }
 
     func shortcut(for action: WindowAction) -> Shortcut? {
         config.shortcuts[action.rawValue]
     }
 
-    func setShortcut(_ shortcut: Shortcut?, for action: WindowAction) {
+    /// Returns false (and stores nothing) for keyboard shortcuts that could
+    /// never register as global hotkeys — bare keys without modifiers, except
+    /// function keys and when allowAnyShortcut is on, both of which
+    /// HotKeyManager can register.
+    @discardableResult
+    func setShortcut(_ shortcut: Shortcut?, for action: WindowAction) -> Bool {
+        if let shortcut, shortcut.mouseButton == nil,
+           !shortcut.hasRequiredModifier, !shortcut.isFunctionKey,
+           !config.allowAnyShortcut {
+            return false
+        }
         if let shortcut {
             // A key combination can only belong to one action.
             for (key, existing) in config.shortcuts where key != action.rawValue
                 && existing.keyCode == shortcut.keyCode
-                && existing.modifiers == shortcut.modifiers {
+                && existing.modifiers == shortcut.modifiers
+                && existing.mouseButton == shortcut.mouseButton {
                 config.shortcuts[key] = nil
             }
         }
         config.shortcuts[action.rawValue] = shortcut
         save()
+        return true
     }
 
     func update(_ body: (inout Config) -> Void) {
@@ -888,10 +1034,22 @@ final class ConfigStore {
     func save() {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        if let data = try? encoder.encode(config) {
-            try? data.write(to: fileURL, options: .atomic)
+        do {
+            let data = try encoder.encode(config)
+            try data.write(to: fileURL, options: .atomic)
+            try? FileManager.default.setAttributes([.posixPermissions: 0o600],
+                                                   ofItemAtPath: fileURL.path)
+            // slider drags save per tick; coalesce observers
+            onChangeWorkItem?.cancel()
+            let work = DispatchWorkItem { [weak self] in
+                self?.onChange?()
+            }
+            onChangeWorkItem = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15, execute: work)
+        } catch {
+            // Never pretend a failed save happened: no onChange, loud signal.
+            print("Ngotak: config save failed: \(error)")
         }
-        onChange?()
     }
 }
 

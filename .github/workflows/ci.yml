@@ -1,0 +1,68 @@
+# Continuous integration.
+#
+# CI never needs secrets: the app is ad-hoc signed in dev mode, so a clean
+# build/test/package run is fully reproducible on a stock GitHub-hosted runner.
+#
+# Note: actions/checkout is pinned to a major version tag for readability.
+# Once this repository is public, pin it to a full commit SHA instead.
+
+name: CI
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build, test, package
+    runs-on: macos-14
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Show toolchain
+        run: |
+          swift --version
+          xcodebuild -version
+
+      - name: Build (debug)
+        run: swift build
+
+      - name: Test
+        run: swift test
+
+      - name: Validate Resources/Info.plist
+        run: plutil -lint Resources/Info.plist
+
+      - name: Validate entitlements (if any)
+        run: |
+          found=0
+          while IFS= read -r -d '' file; do
+            found=1
+            echo "Linting $file"
+            plutil -lint "$file"
+          done < <(find . -name '*.entitlements' -not -path './.build/*' -print0)
+          if [ "$found" -eq 0 ]; then
+            echo "No entitlements file present; nothing to lint."
+          fi
+
+      - name: Check shell scripts parse
+        run: |
+          while IFS= read -r -d '' file; do
+            echo "bash -n $file"
+            bash -n "$file"
+          done < <(find . -name '*.sh' -not -path './.build/*' -print0)
+
+      # Dev mode is ad-hoc signed, so this needs no credentials.
+      - name: Smoke-test packaging
+        run: ./build.sh debug

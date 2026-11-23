@@ -4,15 +4,30 @@ import ApplicationServices
 final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private let store = ConfigStore.shared
-    private let windowManager = WindowManager()
+    // One shared instance so saved frames, animations and stash state are consistent.
+    private let windowManager = WindowManager.shared
     private let layoutStore = LayoutStore.shared
     private var dragSnap: DragSnapManager?
     private var statusItem: NSStatusItem?
     private var settingsController: SettingsWindowController?
     private var todoController: TodoWindowController?
+    private let suggestionPanel = IntelligenceSuggestionPanel()
+    private var lastAutoSuggestionAt: Date?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
+
+        // One agent only: two copies would fight over the same Carbon hotkeys
+        // and the same LaunchAgent label. Second launch just surfaces the first.
+        let bundleID = Bundle.main.bundleIdentifier ?? "com.ngotak.app"
+        if let other = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID)
+            .first(where: { $0.processIdentifier != getpid() }) {
+            other.activate()
+            NSApp.terminate(nil)
+            return
+        }
+
+        LaunchAtLogin.reconcile(enabled: store.config.launchAtLogin)
 
         dragSnap = DragSnapManager(windowManager: windowManager)
         dragSnap?.start()
@@ -33,7 +48,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self?.registerHotKeys()
             self?.applyStatusItem()
             MouseTriggerManager.shared.restart()
+            self?.syncIntelligenceMonitoring()
         }
+
+        ApplicationContextMonitor.shared.onChange = { [weak self] context in
+            self?.handleIntelligenceContext(context)
+        }
+        NotificationCenter.default.addObserver(
+            forName: .ngotakRequestIntelligenceSuggestion,
+            object: nil, queue: .main) { [weak self] _ in
+            self?.presentIntelligenceSuggestion(ignoreCooldown: true)
+        }
+        syncIntelligenceMonitoring()
 
         layoutStore.onChange = { [weak self] in
             self?.rebuildMenu()
@@ -65,6 +91,96 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         openSettings()
         return true
+    }
+
+    // MARK: Accessibility
+
+    /// Tracks the last observed trust state so a revocation is reported once,
+    /// instead of every AX call silently doing nothing.
+    private var accessibilityWasTrusted = AXIsProcessTrusted()
+
+    func applicationDidBecomeActive(_ notification: Notification) {
+        let trusted = AXIsProcessTrusted()
+        if accessibilityWasTrusted && !trusted {
+            presentAccessibilityAlert(revoked: true)
+        }
+        accessibilityWasTrusted = trusted
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        // Carbon hotkeys, event taps and AX observers outlive the process only
+        // as garbage; release them explicitly so a relaunch starts clean.
+        dragSnap?.stop()
+        MouseTriggerManager.shared.stop()
+        AppRuleManager.shared.stop()
+        ApplicationContextMonitor.shared.stop()
+        HotKeyManager.shared.unregisterAll()
+    }
+
+    private func presentAccessibilityAlert(revoked: Bool) {
+        let alert = NSAlert()
+        alert.messageText = revoked
+            ? "Accessibility permission was turned off"
+            : "Accessibility permission required"
+        alert.informativeText = """
+        Ngotak needs Accessibility access to move and resize windows. Open \
+        System Settings → Privacy & Security → Accessibility, enable Ngotak, \
+        then relaunch Ngotak.
+        """
+        alert.addButton(withTitle: "Open Settings")
+        alert.addButton(withTitle: "Later")
+        if alert.runModal() == .alertFirstButtonReturn {
+            openAccessibilitySettings()
+        }
+    }
+
+    private func openAccessibilitySettings() {
+        guard let url = URL(string:
+            "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") else { return }
+        NSWorkspace.shared.open(url)
+    }
+
+    // MARK: Intelligence
+
+    /// Event-driven only: starts/stops the NSWorkspace observers to match the
+    /// user's settings. No timers or polling.
+    private func syncIntelligenceMonitoring() {
+        let intelligence = store.config.intelligence
+        if intelligence.enabled && intelligence.contextDetectionEnabled {
+            ApplicationContextMonitor.shared.start()
+        } else {
+            ApplicationContextMonitor.shared.stop()
+        }
+    }
+
+    private func handleIntelligenceContext(_ context: ApplicationContext) {
+        let settings = store.config.intelligence
+        guard settings.enabled, settings.automaticSuggestions else { return }
+        // At most one automatic card a minute even when several rules un-cooldown.
+        if let last = lastAutoSuggestionAt, Date().timeIntervalSince(last) < 60 { return }
+        presentIntelligenceSuggestion(ignoreCooldown: false, context: context)
+    }
+
+    private func presentIntelligenceSuggestion(ignoreCooldown: Bool,
+                                               context: ApplicationContext? = nil) {
+        let settings = store.config.intelligence
+        guard settings.enabled else { return }
+        let snapshot = context
+            ?? (ApplicationContextMonitor.shared.isRunning
+                ? ApplicationContextMonitor.shared.context
+                : ApplicationContext.live())
+        guard let suggestion = IntelligenceEngine.shared.topSuggestion(
+            context: snapshot, settings: settings, ignoringCooldown: ignoreCooldown) else {
+            if ignoreCooldown { NSSound.beep() }
+            return
+        }
+        lastAutoSuggestionAt = Date()
+        IntelligenceEngine.shared.recordShown(suggestion)
+        suggestionPanel.show(suggestion) { applied in
+            // Applying is the only path that moves windows; only a click gets here.
+            _ = WorkspaceManager.shared.apply(applied)
+            IntelligenceEngine.shared.markAccepted(ruleID: applied.ruleID)
+        }
     }
 
     // MARK: Hotkeys
@@ -198,6 +314,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                                    keyEquivalent: "")
         aboutItem.target = self
         menu.addItem(aboutItem)
+
+        let relaunchItem = NSMenuItem(title: "Relaunch Ngotak",
+                                      action: #selector(relaunch),
+                                      keyEquivalent: "")
+        relaunchItem.target = self
+        menu.addItem(relaunchItem)
 
         menu.addItem(.separator())
 
@@ -336,6 +458,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         settingsController?.window?.makeKeyAndOrderFront(nil)
     }
 
+    /// Quits Ngotak and opens a fresh instance (useful after an Accessibility
+    /// grant, which macOS ties to the ad-hoc-signed build identity).
+    @objc func relaunch() {
+        NSWorkspace.shared.open(URL(fileURLWithPath: Bundle.main.bundlePath))
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+            NSApp.terminate(nil)
+        }
+    }
+
     @objc private func checkAccessibility() {
         if AXIsProcessTrusted() {
             let alert = NSAlert()
@@ -343,21 +474,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             alert.informativeText = "Ngotak can move and resize windows. If a specific app ignores snaps, try relaunching that app."
             alert.runModal()
         } else {
-            let alert = NSAlert()
-            alert.messageText = "Accessibility permission required"
-            alert.informativeText = "Open System Settings → Privacy & Security → Accessibility and enable Ngotak, then relaunch Ngotak."
-            alert.addButton(withTitle: "Open Settings")
-            alert.addButton(withTitle: "Later")
-            if alert.runModal() == .alertFirstButtonReturn {
-                NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")!)
-            }
+            presentAccessibilityAlert(revoked: false)
             AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt": true] as CFDictionary)
         }
     }
 
     @objc private func showAbout() {
         let alert = NSAlert()
-        alert.messageText = "Ngotak 1.2"
+        alert.messageText = "Ngotak \(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.3")"
         alert.informativeText = """
         A native macOS window manager inspired by Rectangle Pro.
 

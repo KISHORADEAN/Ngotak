@@ -12,12 +12,30 @@ enum Spaces {
     typealias SpaceID = UInt64
 
     private typealias CopyManagedDisplaySpacesFn = @convention(c) (ConnectionID) -> CFArray?
-    private typealias CopySpacesForWindowsFn = @convention(c) (ConnectionID, Int32, UnsafePointer<UInt32>, Int32) -> CFArray?
-    private typealias SetWindowsInSpacesFn = @convention(c) (ConnectionID, UnsafePointer<UInt32>, Int32, UnsafePointer<SpaceID>, Int32) -> Int32
+    /// Verified ABI on macOS 27: (cid, mask, CFArray of NSNumber window ids).
+    private typealias CopySpacesForWindowsFn = @convention(c) (ConnectionID, Int32, CFArray) -> CFArray?
+    /// CFArray-of-NSNumber windows and CFArray-of-NSNumber space ids.
+    private typealias SetWindowsInSpacesFn = @convention(c) (ConnectionID, CFArray, CFArray) -> Int32
+
+    private static func loadSymbol(_ name: String) -> UnsafeMutableRawPointer? {
+        if let handle = dlopen(nil, RTLD_NOW), let symbol = dlsym(handle, name) {
+            return symbol
+        }
+        // CGS was renamed to SLS; newer macOS may export only from SkyLight.
+        let skyLight = "/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight"
+        if let handle = dlopen(skyLight, RTLD_NOW), let symbol = dlsym(handle, name) {
+            return symbol
+        }
+        return nil
+    }
+
+    // Private ABI is not guaranteed across macOS releases.
+    private static let supportsPrivateABI = (13...27).contains(
+        ProcessInfo.processInfo.operatingSystemVersion.majorVersion)
 
     private static let connection: ConnectionID = {
-        if let handle = dlopen(nil, RTLD_NOW),
-           let symbol = dlsym(handle, "CGSMainConnectionID") {
+        guard supportsPrivateABI else { return 0 }
+        if let symbol = loadSymbol("CGSMainConnectionID") {
             let fn = unsafeBitCast(symbol, to: (@convention(c) () -> ConnectionID).self)
             return fn()
         }
@@ -25,7 +43,8 @@ enum Spaces {
     }()
 
     private static func dynamicSymbol(_ name: String) -> UnsafeMutableRawPointer? {
-        dlopen(nil, RTLD_NOW).flatMap { dlsym($0, name) }
+        guard supportsPrivateABI else { return nil }
+        return loadSymbol(name)
     }
 
     private static let copyManagedDisplaySpaces: CopyManagedDisplaySpacesFn? =
@@ -51,10 +70,12 @@ enum Spaces {
 
     static func managedDisplaySpaces() -> [DisplaySpaces] {
         guard connection != 0,
-              let raw = copyManagedDisplaySpaces?(connection) else { return [] }
+              let raw = copyManagedDisplaySpaces?(connection),
+              CFGetTypeID(raw) == CFArrayGetTypeID() else { return [] }
         var result: [DisplaySpaces] = []
-        for case let entry as [String: Any] in raw as NSArray {
-            guard let identifier = entry["Display Identifier"] as? String else { continue }
+        for case let entry as NSDictionary in raw as NSArray {
+            guard CFGetTypeID(entry as CFTypeRef) == CFDictionaryGetTypeID(),
+                  let identifier = entry["Display Identifier"] as? String else { continue }
             var spaceIDs: [SpaceID] = []
             if let spaces = entry["Spaces"] as? [[String: Any]] {
                 for space in spaces {
@@ -105,8 +126,9 @@ enum Spaces {
     static func spaces(for windowID: CGWindowID) -> [SpaceID] {
         guard connection != 0,
               let copy = copySpacesForWindows else { return [] }
-        var id = windowID
-        guard let raw = copy(connection, 0x7, &id, 1) else { return [] }
+        let windowArray = [NSNumber(value: windowID)] as CFArray
+        guard let raw = copy(connection, 0x7, windowArray),
+              CFGetTypeID(raw) == CFArrayGetTypeID() else { return [] }
         return (raw as NSArray).compactMap { ($0 as? NSNumber)?.uint64Value }
     }
 
@@ -117,11 +139,11 @@ enum Spaces {
     @discardableResult
     static func switchSpace(step: Int) -> Bool {
         let keyCode: CGKeyCode = step >= 0 ? 124 : 123 // kVK_RightArrow / kVK_LeftArrow
-        guard let source = CGEventSource(stateID: .hidSystemState) else { return false }
-        for down in [true, false] {
-            guard let event = CGEvent(keyboardEventSource: source,
-                                      virtualKey: keyCode,
-                                      keyDown: down) else { return false }
+        guard let source = CGEventSource(stateID: .hidSystemState),
+              let down = CGEvent(keyboardEventSource: source, virtualKey: keyCode, keyDown: true),
+              let up = CGEvent(keyboardEventSource: source, virtualKey: keyCode, keyDown: false)
+        else { return false }
+        for event in [down, up] {
             event.flags = .maskControl
             event.post(tap: .cghidEventTap)
         }
@@ -141,15 +163,16 @@ enum Spaces {
         guard let display = displaySpaces(for: screen, in: all),
               index >= 0, index < display.spaceIDs.count else { return false }
         let target = display.spaceIDs[index]
-        var wid = windowID
-        var space = target
-        _ = add(connection, &wid, 1, &space, 1)
+        let windowArray = [NSNumber(value: windowID)] as CFArray
+        let spaceArray = [NSNumber(value: target)] as CFArray
+        guard add(connection, windowArray, spaceArray) == 0 else { return false }
 
         // Remove the window from other spaces on the same display.
         if let remove = removeWindowsFromSpaces {
             let currentSpaces = spaces(for: windowID).filter { $0 != target }
             if !currentSpaces.isEmpty {
-                currentSpaces.forEach { var other = $0; _ = remove(connection, &wid, 1, &other, 1) }
+                let others = currentSpaces.map { NSNumber(value: $0) } as CFArray
+                guard remove(connection, windowArray, others) == 0 else { return false }
             }
         }
         return true

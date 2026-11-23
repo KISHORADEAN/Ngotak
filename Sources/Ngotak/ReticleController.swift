@@ -130,18 +130,23 @@ final class ReticleController {
     }
 
     private func zoneIndex(at point: CGPoint) -> Int? {
-        // Check custom areas first (they take precedence)
+        // Custom snap areas take precedence: smallest matching custom zone
+        // wins; built-in zones are only considered when no custom area
+        // contains the point.
         var bestIndex: Int?
         var bestArea: CGFloat = .infinity
 
-        for (index, zone) in zones.enumerated() {
-            if zone.rect.contains(point) {
-                let area = zone.rect.width * zone.rect.height
-                if area < bestArea {
-                    bestArea = area
-                    bestIndex = index
+        for isCustom in [true, false] {
+            for (index, zone) in zones.enumerated() where zone.isCustom == isCustom {
+                if zone.rect.contains(point) {
+                    let area = zone.rect.width * zone.rect.height
+                    if area < bestArea {
+                        bestArea = area
+                        bestIndex = index
+                    }
                 }
             }
+            if bestIndex != nil { break }
         }
         return bestIndex
     }
@@ -151,7 +156,7 @@ final class ReticleController {
     private func matchesDisplay(_ area: SnapArea, screen: NSScreen) -> Bool {
         guard let displayID = area.displayID, !displayID.isEmpty else { return true }
         if displayID == "main" {
-            return screen == NSScreen.screens.first
+            return displayNumber(for: screen) == CGMainDisplayID()
         }
         let key = String(describing: displayNumber(for: screen))
         return displayID == key

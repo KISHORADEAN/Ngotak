@@ -10,6 +10,11 @@ let package = Package(
         .executableTarget(
             name: "Ngotak",
             path: "Sources/Ngotak"
+        ),
+        .testTarget(
+            name: "NgotakTests",
+            dependencies: ["Ngotak"],
+            path: "Tests/NgotakTests"
         )
     ]
 )

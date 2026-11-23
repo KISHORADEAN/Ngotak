@@ -29,6 +29,23 @@ if CommandLine.arguments.contains("--spaces-dump") {
     exit(0)
 }
 
+if let index = CommandLine.arguments.firstIndex(of: "--snapshot-ui"),
+   index + 1 < CommandLine.arguments.count {
+    var size = NSSize(width: 1000, height: 700)
+    if let sizeIndex = CommandLine.arguments.firstIndex(of: "--size"),
+       sizeIndex + 1 < CommandLine.arguments.count {
+        let parts = CommandLine.arguments[sizeIndex + 1].split(separator: "x").compactMap { Double($0) }
+        if parts.count == 2 { size = NSSize(width: parts[0], height: parts[1]) }
+    }
+    Diagnostics.runUISnapshot(path: CommandLine.arguments[index + 1],
+                              dark: CommandLine.arguments.contains("--dark"),
+                              tab: CommandLine.arguments.firstIndex(of: "--settings-tab").flatMap {
+                                  $0 + 1 < CommandLine.arguments.count ? Int(CommandLine.arguments[$0 + 1]) : nil
+                              },
+                              size: size)
+    exit(0)
+}
+
 if let index = CommandLine.arguments.firstIndex(of: "--set-frame"),
    index + 4 < CommandLine.arguments.count,
    let x = Double(CommandLine.arguments[index + 1]),

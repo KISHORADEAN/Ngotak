@@ -1,0 +1,186 @@
+name: Release
+
+# Triggered by a version tag, e.g. v1.3.0.
+#
+# Signing and notarization are optional. When the secrets below are absent the
+# workflow still builds, tests, packages and verifies an UNSIGNED development
+# artifact, uploads it as a workflow artifact, and does NOT create a GitHub
+# Release. An unsigned build is never published as an official release.
+#
+# Required secrets for a signed release:
+#   APPLE_CERTIFICATE_P12        base64 of a Developer ID Application .p12
+#   APPLE_CERTIFICATE_PASSWORD   password for that .p12
+#   KEYCHAIN_PASSWORD            arbitrary password for the temporary keychain
+#   NGOTAK_SIGN_IDENTITY         "Developer ID Application: Name (TEAMID)"
+#   NGOTAK_TEAM_ID               Apple Developer team ID
+#   NGOTAK_APPLE_ID              Apple ID for notarization
+#   NGOTAK_APP_PASSWORD          app-specific password for that Apple ID
+#
+# Note: actions/checkout is pinned to a major tag for readability. Pin every
+# third-party action to a full commit SHA before this repository goes public.
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: Build, sign, package, verify
+    runs-on: macos-14
+    timeout-minutes: 60
+    permissions:
+      contents: write   # only used by the final publish step
+
+    env:
+      NGOTAK_SIGN_IDENTITY: ${{ secrets.NGOTAK_SIGN_IDENTITY }}
+      NGOTAK_TEAM_ID: ${{ secrets.NGOTAK_TEAM_ID }}
+      NGOTAK_APPLE_ID: ${{ secrets.NGOTAK_APPLE_ID }}
+      NGOTAK_APP_PASSWORD: ${{ secrets.NGOTAK_APP_PASSWORD }}
+      NGOTAK_NOTARY_PROFILE: ngotak-ci
+      NGOTAK_ALLOW_DIRTY: "0"
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Verify tag matches Info.plist version
+        run: |
+          set -euo pipefail
+          tag="${GITHUB_REF_NAME#v}"
+          plist_version="$(plutil -extract CFBundleShortVersionString raw -o - Resources/Info.plist)"
+          echo "tag=$tag plist=$plist_version"
+          if [ "$tag" != "$plist_version" ]; then
+            echo "::error::tag $GITHUB_REF_NAME does not match CFBundleShortVersionString $plist_version"
+            exit 1
+          fi
+
+      - name: Show toolchain
+        run: |
+          swift --version
+          xcodebuild -version
+
+      - name: Build (release)
+        run: swift build -c release
+
+      - name: Test
+        run: swift test
+
+      - name: Import Developer ID certificate
+        id: signing
+        if: ${{ env.NGOTAK_SIGN_IDENTITY != '' && secrets.APPLE_CERTIFICATE_P12 != '' }}
+        env:
+          APPLE_CERTIFICATE_P12: ${{ secrets.APPLE_CERTIFICATE_P12 }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          KEYCHAIN_PASSWORD: ${{ secrets.KEYCHAIN_PASSWORD }}
+        run: |
+          set -euo pipefail
+          KEYCHAIN="$RUNNER_TEMP/ngotak-signing.keychain-db"
+          security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+          security set-keychain-settings -lut 3600 "$KEYCHAIN"
+          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+          echo "$APPLE_CERTIFICATE_P12" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+          security import "$RUNNER_TEMP/cert.p12" -k "$KEYCHAIN" \
+            -P "$APPLE_CERTIFICATE_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple:,codesign: \
+            -s -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+          security list-keychains -d user -s "$KEYCHAIN" $(security list-keychains -d user | tr -d '"')
+          rm -f "$RUNNER_TEMP/cert.p12"
+          if ! security find-identity -v -p codesigning "$KEYCHAIN" | grep -Fq "$NGOTAK_SIGN_IDENTITY"; then
+            echo "::error::signing identity not found after import"
+            exit 1
+          fi
+          echo "signed=true" >> "$GITHUB_OUTPUT"
+
+      - name: Build release bundle
+        run: |
+          set -euo pipefail
+          if [ "${{ steps.signing.outputs.signed }}" = "true" ]; then
+            ./scripts/build-release.sh
+          else
+            echo "::warning::signing secrets are absent; building an UNSIGNED development artifact"
+            NGOTAK_ALLOW_DIRTY=1 ./scripts/build-release.sh
+          fi
+
+      - name: Store notary credentials
+        if: ${{ steps.signing.outputs.signed == 'true' }}
+        env:
+          KEYCHAIN_PASSWORD: ${{ secrets.KEYCHAIN_PASSWORD }}
+        run: |
+          set -euo pipefail
+          xcrun notarytool store-credentials "$NGOTAK_NOTARY_PROFILE" \
+            --apple-id "$NGOTAK_APPLE_ID" \
+            --team-id "$NGOTAK_TEAM_ID" \
+            --password "$NGOTAK_APP_PASSWORD" \
+            --keychain "$RUNNER_TEMP/ngotak-signing.keychain-db"
+
+      - name: Notarize and staple the app
+        if: ${{ steps.signing.outputs.signed == 'true' }}
+        env:
+          NGOTAK_CI: "1"
+        run: ./scripts/notarize.sh
+
+      - name: Create DMG
+        run: ./scripts/create-dmg.sh
+
+      - name: Verify artifacts
+        run: |
+          set -euo pipefail
+          if [ "${{ steps.signing.outputs.signed }}" = "true" ]; then
+            NGOTAK_REQUIRE_SIGNED=1 ./scripts/verify-release.sh "dist/Ngotak-$(plutil -extract CFBundleShortVersionString raw -o - Resources/Info.plist).dmg"
+          else
+            ./scripts/verify-release.sh "dist/Ngotak-$(plutil -extract CFBundleShortVersionString raw -o - Resources/Info.plist).dmg"
+          fi
+
+      - name: Create ZIP artifact
+        run: |
+          set -euo pipefail
+          version="$(plutil -extract CFBundleShortVersionString raw -o - Resources/Info.plist)"
+          ditto -c -k --keepParent --sequesterRsrc "dist/Ngotak.app" "dist/Ngotak-$version.zip"
+          ( cd dist && shasum -a 256 "Ngotak-$version.dmg" "Ngotak-$version.zip" > SHA256SUMS.txt )
+          cat dist/SHA256SUMS.txt
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: ngotak-${{ github.ref_name }}
+          path: |
+            dist/*.dmg
+            dist/*.zip
+            dist/SHA256SUMS.txt
+            dist/*.build.txt
+          if-no-files-found: error
+
+      - name: Publish GitHub Release
+        if: ${{ steps.signing.outputs.signed == 'true' }}
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/*.dmg
+            dist/*.zip
+            dist/SHA256SUMS.txt
+          body_path: RELEASE_NOTES.md
+          draft: true
+          prerelease: false
+          fail_on_unmatched_files: true
+
+      - name: Refuse to publish unsigned
+        if: ${{ steps.signing.outputs.signed != 'true' }}
+        run: |
+          echo "::warning::No GitHub Release was created because the artifact is unsigned."
+          echo "Download the workflow artifact for testing only. Do not redistribute it."
+
+      - name: Clean up keychain
+        if: always()
+        run: |
+          security delete-keychain "$RUNNER_TEMP/ngotak-signing.keychain-db" 2>/dev/null || true
+          rm -f "$RUNNER_TEMP/cert.p12"

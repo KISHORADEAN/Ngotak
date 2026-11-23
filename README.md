@@ -1,37 +1,97 @@
 # Ngotak
 
-A native macOS menu-bar window manager — an independent, clean-room reimplementation
-inspired by **Rectangle Pro** (`/Applications/Rectangle Pro.app`, v3.101).
+Ngotak is a native macOS window manager designed to make desktop organization
+faster, smarter, and more intuitive.
 
-Ngotak snaps, resizes, centers, and moves windows between displays with global
-keyboard shortcuts. Drag a window onto a custom snap area to snap it, or hold
-**⌃⌥** while dragging to a screen edge or corner.
+Snap, resize, centre, and move windows with global keyboard shortcuts. Drag a
+window with no modifier and **Magnetic Snap** pulls it toward screen edges,
+centres, and other windows. Save a whole arrangement of apps as a **Workspace
+Profile**, or let **Ngotak Intelligence** suggest one — on-device, with no
+network and no account.
 
-> Ngotak is not affiliated with, endorsed by, or shipped by the authors of
-> Rectangle or Rectangle Pro. No Rectangle Pro code or assets are used; behavior was
-> observed from the installed binary and reimplemented from scratch.
+Ngotak lives in the menu bar. No Dock icon, no background daemon beyond the app
+itself, no telemetry.
 
-## What was reverse-engineered
+## Features
 
-Target analysis (static, no execution instrumentation):
+- **100+ window actions** — halves, thirds, quarters, sixths, eighths, ninths,
+  fifths, centre variants, maximise, restore, nudge, grow/shrink, next/previous
+  display.
+- **Magnetic Snap** — windows are drawn toward edges, centres, and other
+  windows while you drag. Tunable strength, live preview, per-app exclusions.
+- **Edge snapping and custom snap areas** — hold ⌃⌥ and drop on an edge or
+  corner, or define your own drop targets on a visual display preview.
+- **Workspace Profiles** — save and restore named arrangements of application
+  windows, stored per display so they survive resolution changes.
+- **Ngotak Intelligence** — local, rule-based workspace suggestions. Nothing
+  moves until you click Apply.
+- **Window Stash** — park windows off-screen in slots and tabs, then bring them
+  back.
+- **Window Throw** — flick a window to the next display.
+- **Layouts** — save the current arrangement, apply it later, or auto-restore it
+  when displays reconnect.
+- **Reticle** — an optional zone grid while dragging.
+- **Per-app rules**, **mouse triggers**, **global hotkeys**, **floating todo**,
+  **launch at login**, **config import/export**, and a **custom menu bar icon**.
+- **Spaces integration** — next/previous Space and move a window between Spaces.
 
-| Property | Observed value |
+## Requirements
+
+- macOS 13 Ventura or later
+- Apple Silicon for the current artifact (arm64); see
+  [Known limitations](#known-limitations)
+- Accessibility permission
+
+## Install
+
+1. Download `Ngotak-1.3.0.dmg` from the releases page.
+2. Open it, drag **Ngotak** to **Applications**, and launch it.
+3. Grant Accessibility permission when asked, then quit and reopen Ngotak.
+
+Full steps: [INSTALLATION.md](INSTALLATION.md). If something does not work:
+[TROUBLESHOOTING.md](TROUBLESHOOTING.md).
+
+## Documentation
+
+| Document | Contents |
 | --- | --- |
-| Bundle | `/Applications/Rectangle Pro.app` |
-| Version | 3.101 (build 246) |
-| Bundle ID | `com.knollsoft.Hookshot` |
-| Binary | Universal Mach-O (arm64 + x86_64), ~22 MB bundle |
-| UI stack | Native Swift + AppKit (storyboards: Main, Settings, Custom, Reticle, CursorMovement, Welcome) |
-| Window control | macOS Accessibility API (`AXUIElement`, `AXFocusedWindow`, `AXPosition`, `AXSize`) |
-| Shortcuts | Carbon global hotkeys, with a separate `KeyBind` recorder module |
-| Other subsystems | Snap areas + reticle, window throw, stash, todo sidebar, layouts, per-display specs, Pin mode, Sparkle updater, Paddle licensing |
+| [INSTALLATION.md](INSTALLATION.md) | Install, permissions, upgrade, uninstall |
+| [TROUBLESHOOTING.md](TROUBLESHOOTING.md) | Permission and behaviour problems |
+| [CHANGELOG.md](CHANGELOG.md) | What changed in each version |
+| [PRIVACY.md](PRIVACY.md) | Exactly what is stored and what never leaves the Mac |
+| [SECURITY.md](SECURITY.md) | Threat model, private APIs, vulnerability reporting |
+| [CONTRIBUTING.md](CONTRIBUTING.md) | Build, test, project layout, rules |
+| [RELEASE_QA.md](RELEASE_QA.md) | What was tested, and what was not |
+| [docs/UPDATE_SYSTEM.md](docs/UPDATE_SYSTEM.md) | Future update system (not in 1.3) |
+| [docs/PROVENANCE.md](docs/PROVENANCE.md) | How the action set was derived |
+| [docs/DESIGN_SYSTEM.md](docs/DESIGN_SYSTEM.md) | UI tokens, shared components, and usage rules |
 
-The target's complete `*Calculation` family (halves, corners, thirds, fourths,
-sixths, eighths, ninths, two-thirds variants, next/previous display, nudge,
-resize, maximize height/width, center variants, gaps) informed the action set
-implemented here.
+Ngotak is an independent implementation. It is not affiliated with, endorsed
+by, or shipped by the authors of any other window manager.
 
-## Implemented in Ngotak 1.2
+## New in 1.3
+
+- **Magnetic Snap** (Settings → Magnetic Snap): while dragging with no modifier,
+  windows are pulled toward display edges, display centers and other windows.
+  Configurable enter distances, strength, animated commit, preview overlay and
+  per-app exclusions. Detection is pure geometry and never writes Accessibility
+  while the drag is in progress; the frame is applied once on release.
+- **Workspace Profiles** (Settings → Workspace): save, rename, duplicate, delete,
+  import/export named arrangements of app windows. Geometry is stored relative to
+  each display (and display UUID), so profiles survive resolution changes and
+  missing displays fall back to the main screen with an explicit report. Built-in
+  starter profiles are seeded once on first launch. Launching missing apps is
+  opt-in and off by default.
+- **Ngotak Intelligence** (Settings → Intelligence): local, rule-based workspace
+  suggestions. No network, API keys or model files. Rules match running app
+  groups, expose confidence and priority, and support a cooldown and minimum
+  confidence. Suggestions are recommendation-only: nothing moves until Apply is
+  clicked. Context detection uses `NSWorkspace` notifications (bundle identifiers
+  and activation counts only) and is event-driven, never polled.
+- Unit tests covering Magnetic Snap geometry, Intelligence rules/cooldowns,
+  Workspace matching/persistence/migration and shared window geometry.
+
+## Core features (from 1.2)
 
 - Menu-bar agent (`LSUIElement`), no Dock icon.
 - Accessibility-based move/resize for the focused window.
@@ -150,6 +210,13 @@ swift build
 ./build.sh debug
 ```
 
+Run the unit tests (geometry, Magnetic Snap, Intelligence rules and Workspace
+persistence/matching):
+
+```bash
+swift test
+```
+
 ## First run
 
 1. Ngotak opens its Settings window on every manual launch (the login item passes
@@ -225,6 +292,20 @@ Sources/Ngotak/
   AppRules.swift              Per-app snap-on-open rules (AX window observer)
   HotKeyManager.swift         Carbon global hotkeys
   DragSnapManager.swift       Custom-area + edge/corner drag detection
+  MagneticSnapEngine.swift    Magnetic Snap detection + hysteresis (detection only)
+  MagneticSnapGeometry.swift  Pure snap geometry (origin-agnostic)
+  SnapTarget.swift            Guide / candidate value types
+  WindowGeometry.swift        Shared clamp + display-normalized geometry
+  WorkspaceProfile.swift      Workspace profile model + starter profiles
+  WorkspaceSnapshot.swift     Capture, availability snapshot and restore planner
+  WorkspacePersistence.swift  Versioned workspaces.json with legacy migration
+  WorkspaceManager.swift      Save/restore/import/export workspace profiles
+  ApplicationContext.swift    Event-driven app context (bundle IDs only)
+  IntelligenceRule.swift      Local rule model + matching + slot resolution
+  IntelligenceSettings.swift  Intelligence config, cooldown and history
+  IntelligenceEngine.swift    Recommendation engine (no network)
+  IntelligenceSuggestionPanel.swift  Non-activating suggestion card
+  LayoutSuggestion.swift      Suggestion result types
   SnapOverlay.swift           Translucent snap preview
   ReticleController.swift     Reticle zone grid controller
   ReticleOverlay.swift        Reticle overlay window
@@ -241,21 +322,38 @@ Tools/make_icon.swift, Tools/make-icon.sh
 build.sh
 ```
 
-## Known limitations (vs. Rectangle Pro)
+## Known limitations
 
-Still not implemented in this version:
+Not implemented in this version:
 
 - Mouse-button and modifier-only trigger *recording UI* — assignments must be
   written into `config.json` (`mouseButton` on a shortcut; `modifierOnlyTriggers`
   for combos); the Extras tab only toggles the features. Next/Previous Space
   uses synthetic ⌃← / ⌃→, so the Mission Control keyboard shortcuts must stay
   enabled in System Settings → Keyboard → Keyboard Shortcuts.
-- Stage Manager-specific handling, iCloud config sync, Sparkle updates, and
-  Paddle licensing (Rectangle Pro 3.101 ships no AppleScript dictionary either)
+- Stage Manager-specific handling, iCloud config sync, and automatic updates
+  (see [docs/UPDATE_SYSTEM.md](docs/UPDATE_SYSTEM.md))
 - Layout auto-restore is heuristic (matching apps by bundle ID and windows by
   title); stash-to-todo is a one-way note written at park time, not a live view
+- The 1.3 artifact is **arm64 only**. No universal or Intel build has been
+  produced or tested.
+- **Spaces uses private macOS APIs.** If a future macOS removes them, Spaces
+  actions stop working; snapping, stash, throw, layouts, and profiles are
+  unaffected. See [SECURITY.md](SECURITY.md#private-api-disclosure).
 
 Frame math uses the screen's visible frame (menu bar and Dock excluded), per-edge or
 uniform gaps, and optional notch clearance. Windows that are full-screen are ignored.
 A few apps with non-standard window implementations may refuse AX geometry changes;
 relaunch that app or add it to the ignore list.
+
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md). The short version: no new dependencies,
+no network code, never force-cast Accessibility values, and add a test with the
+fix.
+
+## License
+
+**No license has been selected yet.** See [LICENSE](LICENSE) — the file is an
+explicit placeholder and a release blocker for public distribution. Until a
+license is chosen, all rights are reserved.

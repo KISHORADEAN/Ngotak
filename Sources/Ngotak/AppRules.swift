@@ -11,9 +11,14 @@ final class AppRuleManager {
     static let shared = AppRuleManager()
 
     private var observers: [pid_t: (observer: AXObserver, source: CFRunLoopSource)] = [:]
-    private let windowManager = WindowManager()
+    // One shared instance so saved frames / animation tokens are consistent app-wide.
+    private let windowManager = WindowManager.shared
 
     private init() {}
+
+    deinit {
+        NotificationCenter.default.removeObserver(self)
+    }
 
     func start() {
         stop()
@@ -65,10 +70,14 @@ final class AppRuleManager {
         guard AXObserverCreate(pid, callback, &axObserver) == .success, let observer = axObserver else { return }
 
         let application = AXUIElementCreateApplication(pid)
-        AXObserverAddNotification(observer,
-                                  application,
-                                  kAXWindowCreatedNotification as CFString,
-                                  Unmanaged.passUnretained(self).toOpaque())
+        let addResult = AXObserverAddNotification(observer,
+                                                  application,
+                                                  kAXWindowCreatedNotification as CFString,
+                                                  Unmanaged.passUnretained(self).toOpaque())
+        guard addResult == .success else {
+            print("Ngotak: AppRules failed to observe pid \(pid) (AXError \(addResult.rawValue))")
+            return
+        }
 
         let source = AXObserverGetRunLoopSource(observer)
         CFRunLoopAddSource(CFRunLoopGetMain(), source, .defaultMode)
@@ -77,6 +86,8 @@ final class AppRuleManager {
 
     private func detachObserver(for pid: pid_t) {
         guard let entry = observers.removeValue(forKey: pid) else { return }
+        let application = AXUIElementCreateApplication(pid)
+        AXObserverRemoveNotification(entry.observer, application, kAXWindowCreatedNotification as CFString)
         CFRunLoopRemoveSource(CFRunLoopGetMain(), entry.source, .defaultMode)
     }
 
@@ -124,12 +135,12 @@ final class AppRuleManager {
               let posValue = posRef,
               AXUIElementCopyAttributeValue(window, kAXSizeAttribute as CFString, &sizeRef) == .success,
               let sizeValue = sizeRef else { return nil }
+        guard CFGetTypeID(posValue) == AXValueGetTypeID(),
+              CFGetTypeID(sizeValue) == AXValueGetTypeID() else { return nil }
         var point = CGPoint.zero
         var size = CGSize.zero
-        let posAX = posValue as! AXValue
-        let sizeAX = sizeValue as! AXValue
-        guard AXValueGetValue(posAX, .cgPoint, &point),
-              AXValueGetValue(sizeAX, .cgSize, &size) else { return nil }
+        guard AXValueGetValue(unsafeDowncast(posValue as AnyObject, to: AXValue.self), .cgPoint, &point),
+              AXValueGetValue(unsafeDowncast(sizeValue as AnyObject, to: AXValue.self), .cgSize, &size) else { return nil }
         // AX position is top-left; convert to Cocoa bottom-left rect.
         let axRect = CGRect(origin: point, size: size)
         return windowManager.screen(for: windowManager.cocoaRect(fromAX: axRect))

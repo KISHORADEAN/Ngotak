@@ -4,13 +4,20 @@ import ApplicationServices
 /// Hidden diagnostic entry point (`Ngotak --snap-test`).
 /// Verifies Accessibility access and snaps/resizes the frontmost foreign window.
 enum Diagnostics {
+    /// Waits while servicing the main dispatch queue, where window-manager
+    /// animations are scheduled. Plain usleep starves those queues.
+    static func settle(_ seconds: TimeInterval) {
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: seconds))
+    }
+
     /// Focused window, falling back to main window and then the first window.
     static func targetWindow(of axApp: AXUIElement) -> AXUIElement? {
         var ref: CFTypeRef?
         for attribute in [kAXFocusedWindowAttribute, kAXMainWindowAttribute] {
             if AXUIElementCopyAttributeValue(axApp, attribute as CFString, &ref) == .success,
-               let value = ref {
-                return (value as! AXUIElement)
+               let value = ref,
+               CFGetTypeID(value) == AXUIElementGetTypeID() {
+                return unsafeDowncast(value as AnyObject, to: AXUIElement.self)
             }
         }
         var listRef: CFTypeRef?
@@ -37,7 +44,7 @@ enum Diagnostics {
                 $0.localizedName?.caseInsensitiveCompare(requestedName) == .orderedSame
             }
             targetApp?.activate(options: [.activateAllWindows])
-            usleep(600_000)
+            settle(0.6)
         } else {
             targetApp = NSWorkspace.shared.frontmostApplication
         }
@@ -62,7 +69,7 @@ enum Diagnostics {
         print("before cocoa: \(manager.cocoaRect(fromAX: before))")
 
         func sample(_ label: String) {
-            usleep(500_000)
+            settle(0.5)
             let frame = manager.frame(of: window) ?? .zero
             print("\(label): AX \(frame) cocoa \(manager.cocoaRect(fromAX: frame))")
         }
@@ -73,7 +80,7 @@ enum Diagnostics {
         manager.perform(.rightHalf, on: window)
         sample("right half")
 
-        usleep(1_000_000)
+        settle(1.0)
         manager.perform(.restore, on: window)
         sample("restore")
 
@@ -136,7 +143,7 @@ enum Diagnostics {
             return
         }
         app.activate(options: [.activateAllWindows])
-        usleep(500_000)
+        settle(0.5)
         let axApp = AXUIElementCreateApplication(app.processIdentifier)
         guard let window = targetWindow(of: axApp) else { print("no focused window"); return }
         let manager = WindowManager()
@@ -144,7 +151,7 @@ enum Diagnostics {
             print("before: \(manager.cocoaRect(fromAX: before))")
         }
         manager.perform(action, on: window)
-        usleep(500_000)
+        settle(0.5)
         if let after = manager.frame(of: window) {
             print("after:  \(manager.cocoaRect(fromAX: after))")
         }
@@ -164,7 +171,7 @@ enum Diagnostics {
             return
         }
         app.activate(options: [.activateAllWindows])
-        usleep(500_000)
+        settle(0.5)
         let axApp = AXUIElementCreateApplication(app.processIdentifier)
         guard let window = targetWindow(of: axApp) else { print("no focused window"); return }
         let area = ConfigStore.shared.config.snapAreas.first
@@ -176,7 +183,7 @@ enum Diagnostics {
             print("before: \(manager.cocoaRect(fromAX: before))")
         }
         manager.perform(area, on: window, screen: screen)
-        usleep(500_000)
+        settle(0.5)
         if let after = manager.frame(of: window) {
             print("after:  \(manager.cocoaRect(fromAX: after))")
         }
@@ -206,12 +213,12 @@ enum Diagnostics {
         }
         guard let app else { print("app not running"); return }
         app.activate(options: [.activateAllWindows])
-        usleep(500_000)
+        settle(0.5)
         let axApp = AXUIElementCreateApplication(app.processIdentifier)
         guard let window = targetWindow(of: axApp) else { print("no focused window"); return }
         let manager = WindowManager()
         manager.snap(window, to: rect)
-        usleep(500_000)
+        settle(0.5)
         if let after = manager.frame(of: window) {
             print("set: \(manager.cocoaRect(fromAX: after))")
         }
@@ -229,6 +236,56 @@ enum Diagnostics {
                          window.displayName ?? "-",
                          window.x, window.y, window.width, window.height,
                          window.displayID ?? "-"))
+        }
+    }
+
+    /// Renders the Settings window offscreen to a PNG. Used for release QA:
+    /// it needs no Accessibility permission and registers no hotkeys.
+    static func runUISnapshot(path: String, dark: Bool, tab: Int?,
+                              size: NSSize = NSSize(width: 1000, height: 700)) {
+        let app = NSApplication.shared
+        app.setActivationPolicy(.accessory)
+        app.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+        let controller = SettingsWindowController()
+        if let tab, let pane = SettingsWindowController.SettingsPane(rawValue: tab) {
+            controller.selectPaneForSnapshot(pane)
+        }
+        guard let window = controller.window, let view = window.contentView else {
+            print("snapshot: no content view")
+            return
+        }
+        window.setFrameAutosaveName("")
+        window.setContentSize(size)
+        controller.showWindow(nil)
+        RunLoop.current.run(until: Date().addingTimeInterval(0.3))
+        window.setContentSize(size)
+        RunLoop.current.run(until: Date().addingTimeInterval(0.2))
+        print("snapshot: window=\(window.frame) bounds=\(view.bounds) min=\(window.minSize) contentMin=\(window.contentMinSize) fitting=\(view.fittingSize)")
+        let scale: CGFloat = 2
+        guard let rep = NSBitmapImageRep(bitmapDataPlanes: nil,
+                                         pixelsWide: Int(view.bounds.width * scale),
+                                         pixelsHigh: Int(view.bounds.height * scale),
+                                         bitsPerSample: 8,
+                                         samplesPerPixel: 4,
+                                         hasAlpha: true,
+                                         isPlanar: false,
+                                         colorSpaceName: .deviceRGB,
+                                         bytesPerRow: 0,
+                                         bitsPerPixel: 0) else {
+            print("snapshot: could not allocate bitmap")
+            return
+        }
+        rep.size = view.bounds.size
+        view.cacheDisplay(in: view.bounds, to: rep)
+        guard let data = rep.representation(using: .png, properties: [:]) else {
+            print("snapshot: could not encode PNG")
+            return
+        }
+        do {
+            try data.write(to: URL(fileURLWithPath: path))
+            print("snapshot: wrote \(path) (\(rep.pixelsWide)x\(rep.pixelsHigh))")
+        } catch {
+            print("snapshot: write failed: \(error)")
         }
     }
 }
