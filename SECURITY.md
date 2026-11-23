@@ -14,9 +14,10 @@ Only the latest release receives security fixes.
 Please **do not** open a public issue for a security problem.
 
 Use GitHub's private vulnerability reporting on this repository
-(**Security → Report a vulnerability**). If that is unavailable, open a
-minimal public issue that says only "security issue, please contact me" and
-wait for a maintainer to open a private channel.
+(**Security → Report a vulnerability**) if it is enabled. If the Security tab
+does not offer private reporting, open a minimal public issue that says only
+"security issue, please contact me" and wait for a maintainer to open a
+private channel.
 
 Include:
 
@@ -73,7 +74,7 @@ Ngotak is a local, single-user menu-bar utility.
 
 Spaces integration (`Sources/Ngotak/Spaces.swift`) uses undocumented SkyLight
 symbols (`CGSCopyManagedDisplaySpaces`, `CGSAddWindowsToSpaces`, and similar).
-These are resolved at runtime, gated to macOS 13–27, and every call site
+These are resolved at runtime, gated to macOS 13 and later, and every call site
 returns `false` when a symbol is missing. They are not guaranteed stable
 across macOS releases, and Apple does not support their use. They cannot be
 used to read user data — they only move windows between Spaces and report
@@ -84,8 +85,10 @@ snapping, resizing, hotkeys, profiles, stash, and throw continue to work.
 
 ## Release integrity
 
-Official builds are Developer ID signed, hardened-runtime enabled, notarized
-by Apple, and stapled. Verify a download with:
+When an official build is published, it is Developer ID signed,
+hardened-runtime enabled, notarized by Apple, and stapled. No such release
+exists yet; the current `dist/` artifact is an unsigned development build.
+Verify a published download with:
 
 ```sh
 codesign --verify --strict --verbose=2 /Applications/Ngotak.app

@@ -50,7 +50,7 @@ struct WorkspaceWindow: Codable, Equatable {
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        bundleID = (try? c.decode(String.self, forKey: .bundleID)) ?? ""
+        bundleID = try c.decode(String.self, forKey: .bundleID)
         appName = try? c.decodeIfPresent(String.self, forKey: .appName)
         title = try? c.decodeIfPresent(String.self, forKey: .title)
         displayID = try? c.decodeIfPresent(String.self, forKey: .displayID)
@@ -103,7 +103,9 @@ struct WorkspaceProfile: Codable, Equatable, Identifiable {
         name = ((try? c.decode(String.self, forKey: .name)) ?? "Workspace")
             .trimmingCharacters(in: .whitespacesAndNewlines)
         if name.isEmpty { name = "Workspace" }
-        windows = (try? c.decode([WorkspaceWindow].self, forKey: .windows)) ?? []
+        // Present-but-invalid window data must fail the load (and be
+        // quarantined) rather than silently truncating on the next save.
+        windows = try c.decode([WorkspaceWindow].self, forKey: .windows)
         createdAt = (try? c.decode(Date.self, forKey: .createdAt)) ?? Date()
         modifiedAt = (try? c.decode(Date.self, forKey: .modifiedAt)) ?? createdAt
         isBuiltIn = (try? c.decode(Bool.self, forKey: .isBuiltIn)) ?? false

@@ -19,9 +19,16 @@ struct WorkspaceFile: Codable, Equatable {
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        version = max(0, (try? c.decode(Int.self, forKey: .version)) ?? 0)
-        profiles = (try? c.decode([WorkspaceProfile].self, forKey: .profiles)) ?? []
-        launchMissingApps = (try? c.decode(Bool.self, forKey: .launchMissingApps)) ?? false
+        version = max(0, try c.decodeIfPresent(Int.self, forKey: .version) ?? Self.currentVersion)
+        if version > Self.currentVersion {
+            throw DecodingError.dataCorruptedError(
+                forKey: .version, in: c,
+                debugDescription: "workspaces.json version \(version) is newer than \(Self.currentVersion)")
+        }
+        // A present-but-invalid list is corruption, not an empty file. Losing a
+        // profile here used to be silent and the next save wrote the empty list.
+        profiles = try c.decode([WorkspaceProfile].self, forKey: .profiles)
+        launchMissingApps = try c.decodeIfPresent(Bool.self, forKey: .launchMissingApps) ?? false
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -32,8 +39,11 @@ struct WorkspaceFile: Codable, Equatable {
 /// Versioned persistence with legacy-array migration and corrupt-file
 /// quarantine. `baseDirectory` is injectable so tests never touch the real
 /// Application Support folder.
-struct WorkspacePersistence {
+final class WorkspacePersistence {
     let fileURL: URL
+    /// Set when a corrupt file could not be moved aside. Refusing writes keeps
+    /// that file recoverable instead of overwriting it with an empty profile list.
+    private(set) var readOnly = false
 
     init(baseDirectory: URL? = nil) {
         let base = baseDirectory ?? FileManager.default
@@ -49,21 +59,25 @@ struct WorkspacePersistence {
     }
 
     func load() -> WorkspaceFile {
-        guard let data = try? Data(contentsOf: fileURL) else {
-            return WorkspaceFile()
-        }
+        guard fileExists else { return WorkspaceFile() }
         do {
-            return try decode(data)
+            return try decode(Data(contentsOf: fileURL))
         } catch {
             // Keep the unreadable file for recovery rather than overwriting it.
             let backup = fileURL.appendingPathExtension("corrupt-\(Int(Date().timeIntervalSince1970))")
-            try? FileManager.default.moveItem(at: fileURL, to: backup)
-            print("Ngotak: workspaces.json was unreadable; moved to \(backup.lastPathComponent)")
+            do {
+                try FileManager.default.moveItem(at: fileURL, to: backup)
+                print("Ngotak: workspaces.json was unreadable; moved to \(backup.lastPathComponent)")
+            } catch {
+                readOnly = true
+                print("Ngotak: workspaces.json was unreadable and could not be preserved; saving disabled")
+            }
             return WorkspaceFile()
         }
     }
 
     func save(_ file: WorkspaceFile) throws {
+        guard !readOnly else { throw WorkspacePersistenceError.readOnlyRecovery }
         try encode(file).write(to: fileURL, options: .atomic)
         try? FileManager.default.setAttributes([.posixPermissions: 0o600],
                                                ofItemAtPath: fileURL.path)
@@ -82,5 +96,16 @@ struct WorkspacePersistence {
         }
         let legacy = try JSONDecoder().decode([WorkspaceProfile].self, from: data)
         return WorkspaceFile(version: 0, profiles: legacy)
+    }
+}
+
+enum WorkspacePersistenceError: LocalizedError {
+    case readOnlyRecovery
+
+    var errorDescription: String? {
+        switch self {
+        case .readOnlyRecovery:
+            return "The existing workspaces file could not be preserved, so Ngotak is not overwriting it."
+        }
     }
 }

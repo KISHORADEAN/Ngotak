@@ -159,6 +159,19 @@ if [ -n "$DMG" ]; then
     fail "DMG not found"
   else
     hdiutil verify "$DMG" >/dev/null 2>&1 && pass "DMG checksum verifies" || fail "DMG is corrupt"
+
+    DMG_SIG="$(codesign -dvv "$DMG" 2>&1 || true)"
+    if [ "$REQUIRE_SIGNED" = "1" ]; then
+      codesign --verify --strict "$DMG" >/dev/null 2>&1 \
+        && pass "DMG signature verifies (strict)" || fail "DMG is not signed"
+      grep -q '^Timestamp=' <<<"$DMG_SIG" \
+        && pass "DMG has a secure timestamp" || fail "DMG has no secure timestamp"
+    elif codesign --verify --strict "$DMG" >/dev/null 2>&1; then
+      pass "DMG signature verifies"
+    else
+      skip "DMG is unsigned (development artifact)"
+    fi
+
     MNT="$(mktemp -d "${TMPDIR:-/tmp}/ngotak-verify.XXXXXX")"
     if hdiutil attach "$DMG" -nobrowse -readonly -mountpoint "$MNT" >/dev/null 2>&1; then
       [ -d "$MNT/Ngotak.app" ] && pass "Ngotak.app present in DMG" || fail "Ngotak.app missing from DMG"

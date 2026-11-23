@@ -15,7 +15,7 @@ enum Theme {
         /// Sidebar and grouped-row surface.
         static let sidebar = NSColor.underPageBackgroundColor
         /// Card surface inside a pane, slightly raised from the background.
-        static let card = dynamic(light: 0xFAFAFC, dark: 0x1C1C1E)
+        static let card = dynamic(light: 0xFAFAFC, dark: 0x3A3A3C)
         /// Selected navigation row.
         static let selection = NSColor.controlAccentColor.withAlphaComponent(0.12)
         /// Hairline between rows and panes.
@@ -185,8 +185,14 @@ final class SettingsRow: NSView {
         subtitleLabel.stringValue = subtitle ?? ""
         subtitleLabel.font = Theme.Font.secondary
         subtitleLabel.textColor = Theme.Color.textSecondary
-        subtitleLabel.lineBreakMode = .byTruncatingTail
+        subtitleLabel.lineBreakMode = .byWordWrapping
+        subtitleLabel.maximumNumberOfLines = 0
+        subtitleLabel.preferredMaxLayoutWidth = 420
+        subtitleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         subtitleLabel.isHidden = subtitle == nil
+        if subtitle == nil {
+            subtitleLabel.heightAnchor.constraint(equalToConstant: 0).isActive = true
+        }
 
         separator.boxType = .separator
         separator.isHidden = !showsSeparator
@@ -206,6 +212,7 @@ final class SettingsRow: NSView {
             subtitleLabel.leadingAnchor.constraint(equalTo: titleLabel.leadingAnchor),
             subtitleLabel.topAnchor.constraint(equalTo: titleLabel.bottomAnchor, constant: Theme.Spacing.xxs),
             subtitleLabel.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -Theme.Spacing.l),
+            subtitleLabel.bottomAnchor.constraint(equalTo: separator.topAnchor, constant: -Theme.Spacing.m),
 
             separator.leadingAnchor.constraint(equalTo: leadingAnchor, constant: Theme.Spacing.rowInset),
             separator.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -Theme.Spacing.rowInset),
@@ -217,14 +224,29 @@ final class SettingsRow: NSView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
+    /// Hides the hairline under the last row of a card.
+    func setSeparatorHidden(_ hidden: Bool) {
+        separator.isHidden = hidden
+    }
+
     /// Places a control on the trailing edge, vertically centred on the title.
     func setAccessory(_ view: NSView) {
         addSubview(view)
         view.translatesAutoresizingMaskIntoConstraints = false
         NSLayoutConstraint.activate([
             view.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -Theme.Spacing.rowInset),
-            view.centerYAnchor.constraint(equalTo: titleLabel.centerYAnchor)
+            view.centerYAnchor.constraint(equalTo: titleLabel.centerYAnchor),
+            titleLabel.trailingAnchor.constraint(lessThanOrEqualTo: view.leadingAnchor, constant: -Theme.Spacing.m),
+            subtitleLabel.trailingAnchor.constraint(lessThanOrEqualTo: view.leadingAnchor, constant: -Theme.Spacing.m)
         ])
+    }
+
+    override func layout() {
+        super.layout()
+        let width = subtitleLabel.frame.width
+        if width > 0, abs(subtitleLabel.preferredMaxLayoutWidth - width) > 1 {
+            subtitleLabel.preferredMaxLayoutWidth = width
+        }
     }
 }
 

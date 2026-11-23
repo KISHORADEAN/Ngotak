@@ -1,6 +1,6 @@
 # Ngotak UI/UX Audit — Phase 1
 
-**Date:** 2026-11-22
+**Date:** 2026-11-23
 **Scope:** every user-facing surface in Ngotak 1.3 — Settings, menu bar, overlays, Intelligence card, Todo, permissions/empty states.
 **Method:** read-only static audit of the Swift/AppKit sources, plus offscreen renders of all seven Settings panes in Light and Dark (`--snapshot-ui`). No app launch, no TCC prompt, no global hotkeys registered.
 
@@ -10,9 +10,9 @@ Evidence is split into ten surface reports in `.ui-audit/` (01–10). This file 
 
 ## What is verified today
 
-- `swift build` passes with no warnings; `swift test` passes **36/36**.
-- Settings now uses a **sidebar shell** with seven panes, autosaved frame, 1000×700 default, 990×600 minimum. All seven panes render in Light and Dark without constraint crashes.
-- Every pane has been rendered offscreen (`/tmp/ngotak-light.png`, `/tmp/ngotak-dark.png`, `/tmp/tab-0…6.png`). The offscreen path is dev-only and exits before `AppDelegate` installs the LaunchAgent or hotkeys.
+- `swift build` passes with no warnings; `swift test` passes **59/59**.
+- Settings now uses a **sidebar shell** with eight panes, autosaved frame, 1000×700 default, 990×600 minimum. All eight panes render in Light and Dark without constraint crashes.
+- Every pane has been rendered offscreen in Light and Dark at 990×600 (`/tmp/gen-0d.png`, `/tmp/app-1c.png`, `/tmp/snap4.png`, `/tmp/mag-light.png`, `/tmp/ws-light.png`, `/tmp/int-light2.png`, `/tmp/sc-light.png`, `/tmp/ext-light.png` and their `-dark` pairs). The offscreen path is dev-only and exits before `AppDelegate` installs the LaunchAgent or hotkeys.
 - The existing engine, config schema, and 49 default shortcuts are untouched.
 
 What is **not** verified: VoiceOver output, real contrast on the HUD panel, live drag/snap feel, multi-display placement, and whether the saved window frame restores correctly on every launch. These are marked UNVERIFIED in the surface reports.
@@ -21,20 +21,21 @@ What is **not** verified: VoiceOver output, real contrast on the HUD panel, live
 
 ## Implementation progress
 
-Phase 1 (this audit) is complete. Phase 2 and the first part of Phase 3 are implemented and verified by build, tests, and offscreen renders:
+Phase 1 (this audit) and Phase 2 are complete. Phase 3 (Settings redesign) is implemented across all eight panes and verified by build, tests, and offscreen renders:
 
 - **Design system adoption** — `Theme` typography, colours, spacing, and footer copy are used by every Settings section; pane headers are `GroupLabel`, hints are 11 pt with a 600 pt measure. Documented in `docs/DESIGN_SYSTEM.md`.
 - **Appearance pane** — new sidebar pane containing the reticle and menu-bar icon settings, which were previously buried at the bottom of Extras. Sidebar order is now General, Appearance, Snap Areas, Magnetic Snap, Workspace Profiles, Intelligence, Keyboard Shortcuts, Extras.
+- **Cards and rows** — General, Appearance, Snap Areas, Magnetic Snap, Workspace Profiles, Intelligence, and Extras use `SettingsCard`/`SettingsRow` with native switches, popups, and sliders; the Keyboard Shortcuts pane keeps a searchable list because each row is a recorder, not a preference.
 - **Dependency gating** — Magnetic Snap, Intelligence, Reticle, Window Throw, Mouse Triggers, Todo Mode, menu-bar style/size, and animation duration disable when their feature is off.
 - **Destructive actions** — clearing ignored apps, Magnetic exclusions, suggestion history, completed tasks, and deleting a snap area now confirm first.
-- **Input feedback** — invalid numeric fields beep and restore the current value; export, import, and launch-at-login failures show an alert instead of failing silently.
-- **Snap Areas** — the pane now scrolls, so presets and fields remain reachable at the minimum window height.
+- **Input feedback** — invalid numeric fields beep and restore the current value; export, import, launch-at-login, and shortcut-collision failures show feedback instead of failing silently.
+- **Snap Areas** — the pane scrolls, the preview uses `Theme` colours with an empty state, and existing areas can be dragged to move them on the preview.
 - **Todo** — per-row delete, strikethrough for completed tasks, an empty state, and a confirmation for Clear Completed.
-- **Intelligence card** — native popover material, safety line, Dismiss as the default button, placement on the screen under the pointer, VoiceOver announcement, and no auto-dismiss while VoiceOver is on.
+- **Intelligence card** — native popover material, safety line, Dismiss as the default button, placement on the screen under the pointer, Escape to dismiss, VoiceOver announcement, and auto-dismiss paused while the pointer rests on the card.
 - **Reduce Motion** — window move animations are skipped when the system setting is on.
 - Copy fixes: `px` → `pt`, "Icon" → "Style", "Clear List…", "Quarters (4 × 1)".
 
-Still open from the audit: card/row layout inside panes, direct manipulation for the snap-area editor, a real menu-bar redesign (Phase 5), workspace profile cards and previews (Phase 6), editable Intelligence rules, shortcut search/conflict prompts (Phase 8), and a full VoiceOver/keyboard pass (Phase 9).
+Still open from the audit: a real menu-bar redesign (Phase 5), workspace profile previews (Phase 6), editable Intelligence rules, shortcut conflict explanations (Phase 8), and a full VoiceOver/keyboard pass (Phase 9). The Settings fitting width is still 1095 pt because legacy panes impose fixed-width controls; the 990 pt minimum is a workaround.
 
 ---
 

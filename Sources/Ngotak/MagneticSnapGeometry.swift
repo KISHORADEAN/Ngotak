@@ -12,19 +12,19 @@ enum MagneticSnapGeometry {
                               displayID: UInt32,
                               edgeDistance: CGFloat,
                               includeCenters: Bool,
-                              inset: CGFloat) -> [Guide] {
-        func g(_ position: CGFloat, _ target: SnapTarget) -> Guide {
+                              insets: (left: CGFloat, right: CGFloat, top: CGFloat, bottom: CGFloat)) -> [Guide] {
+        func g(_ position: CGFloat, _ target: SnapTarget, _ inset: CGFloat) -> Guide {
             Guide(position: position, target: target, maxDistance: edgeDistance, inset: inset)
         }
         var guides = [
-            g(f.minX, .displayLeftEdge(displayID: displayID)),
-            g(f.maxX, .displayRightEdge(displayID: displayID)),
-            g(f.minY, .displayBottomEdge(displayID: displayID)),
-            g(f.maxY, .displayTopEdge(displayID: displayID)),
+            g(f.minX, .displayLeftEdge(displayID: displayID), insets.left),
+            g(f.maxX, .displayRightEdge(displayID: displayID), insets.right),
+            g(f.minY, .displayBottomEdge(displayID: displayID), insets.bottom),
+            g(f.maxY, .displayTopEdge(displayID: displayID), insets.top),
         ]
         if includeCenters {
-            guides.append(g(f.midX, .displayVerticalCenter(displayID: displayID)))
-            guides.append(g(f.midY, .displayHorizontalCenter(displayID: displayID)))
+            guides.append(g(f.midX, .displayVerticalCenter(displayID: displayID), insets.left))
+            guides.append(g(f.midY, .displayHorizontalCenter(displayID: displayID), insets.bottom))
         }
         return guides
     }
@@ -34,19 +34,19 @@ enum MagneticSnapGeometry {
                                frame f: CGRect,
                                windowDistance: CGFloat,
                                includeCenters: Bool,
-                               inset: CGFloat) -> [Guide] {
-        func g(_ position: CGFloat, _ target: SnapTarget) -> Guide {
+                               insets: (left: CGFloat, right: CGFloat, top: CGFloat, bottom: CGFloat)) -> [Guide] {
+        func g(_ position: CGFloat, _ target: SnapTarget, _ inset: CGFloat) -> Guide {
             Guide(position: position, target: target, maxDistance: windowDistance, inset: inset)
         }
         var guides = [
-            g(f.minX, .windowLeftEdge(key: key)),
-            g(f.maxX, .windowRightEdge(key: key)),
-            g(f.minY, .windowBottomEdge(key: key)),
-            g(f.maxY, .windowTopEdge(key: key)),
+            g(f.minX, .windowLeftEdge(key: key), insets.left),
+            g(f.maxX, .windowRightEdge(key: key), insets.right),
+            g(f.minY, .windowBottomEdge(key: key), insets.bottom),
+            g(f.maxY, .windowTopEdge(key: key), insets.top),
         ]
         if includeCenters {
-            guides.append(g(f.midX, .windowVerticalCenter(key: key)))
-            guides.append(g(f.midY, .windowHorizontalCenter(key: key)))
+            guides.append(g(f.midX, .windowVerticalCenter(key: key), insets.left))
+            guides.append(g(f.midY, .windowHorizontalCenter(key: key), insets.bottom))
         }
         return guides
     }

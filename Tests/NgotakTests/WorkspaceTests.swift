@@ -132,6 +132,86 @@ final class WorkspaceTests: XCTestCase {
         XCTAssertEqual(w.windowIndex, 0)
     }
 
+    private func persistenceDirectory() throws -> URL {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("NgotakWorkspace-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        return directory
+    }
+
+    func testInvalidProfilePayloadIsQuarantinedNotEmpty() throws {
+        let directory = try persistenceDirectory()
+        let file = directory.appendingPathComponent("workspaces.json")
+        try Data(#"{"version":1,"profiles":{}}"#.utf8).write(to: file)
+
+        let loaded = WorkspacePersistence(baseDirectory: directory).load()
+
+        XCTAssertTrue(loaded.profiles.isEmpty)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
+        XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: directory.path)
+            .contains { $0.hasPrefix("workspaces.json.corrupt-") })
+    }
+
+    func testInvalidWindowsPayloadIsQuarantined() throws {
+        let directory = try persistenceDirectory()
+        let file = directory.appendingPathComponent("workspaces.json")
+        try Data(#"{"version":1,"profiles":[{"name":"W","windows":"x"}]}"#.utf8).write(to: file)
+
+        let loaded = WorkspacePersistence(baseDirectory: directory).load()
+
+        XCTAssertTrue(loaded.profiles.isEmpty)
+        XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: directory.path)
+            .contains { $0.hasPrefix("workspaces.json.corrupt-") })
+    }
+
+    func testNewerWorkspaceVersionIsNotDowngraded() throws {
+        let directory = try persistenceDirectory()
+        let file = directory.appendingPathComponent("workspaces.json")
+        try Data(#"{"version":2,"profiles":[]}"#.utf8).write(to: file)
+
+        let loaded = WorkspacePersistence(baseDirectory: directory).load()
+
+        XCTAssertTrue(loaded.profiles.isEmpty)
+        XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: directory.path)
+            .contains { $0.hasPrefix("workspaces.json.corrupt-") })
+    }
+
+    func testPlannerPrefersUUIDOverDisplayID() {
+        let availability = WorkspaceAvailability(
+            windowTitles: ["app": ["W"]],
+            displaysByUUID: ["uuid-b": CGRect(x: 500, y: 0, width: 500, height: 500)],
+            displaysByID: ["7": CGRect(x: 0, y: 0, width: 500, height: 500)],
+            mainDisplay: CGRect(x: 0, y: 0, width: 500, height: 500))
+        let plan = WorkspaceRestorePlanner.plan(
+            profile: profile([window("app", displayUUID: "uuid-b", displayID: "7")]),
+            availability: availability)
+        XCTAssertEqual(plan.entries.first?.target.minX, 500)
+        XCTAssertEqual(plan.unavailableDisplays, 0)
+    }
+
+    func testPlannerUsesDisplayIDWhenUUIDIsMissing() {
+        let availability = WorkspaceAvailability(
+            windowTitles: ["app": ["W"]],
+            displaysByID: ["7": CGRect(x: 500, y: 0, width: 500, height: 500)],
+            mainDisplay: CGRect(x: 0, y: 0, width: 500, height: 500))
+        let plan = WorkspaceRestorePlanner.plan(
+            profile: profile([window("app", displayUUID: "gone", displayID: "7")]),
+            availability: availability)
+        XCTAssertEqual(plan.entries.first?.target.minX, 500)
+        XCTAssertEqual(plan.unavailableDisplays, 0)
+    }
+
+    func testPlannerSkipsEntriesWithoutBundleID() {
+        let availability = WorkspaceAvailability(
+            windowTitles: ["": ["Ghost"]],
+            mainDisplay: CGRect(x: 0, y: 0, width: 100, height: 100))
+        let plan = WorkspaceRestorePlanner.plan(
+            profile: profile([window("", title: "Ghost")]),
+            availability: availability)
+        XCTAssertTrue(plan.entries.isEmpty)
+        XCTAssertTrue(plan.unavailableApps.isEmpty)
+    }
+
     func testReportSummaryMentionsEveryProblem() {
         var report = WorkspaceRestoreReport()
         report.applied = 2

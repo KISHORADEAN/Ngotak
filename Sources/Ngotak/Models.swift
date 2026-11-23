@@ -427,20 +427,23 @@ struct Shortcut: Codable, Equatable {
     var keyLabel: String
     var mouseButton: Int? // nil = keyboard, 1=left, 2=right, 3=middle, 4=button4, 5=button5...
 
+    /// Only these modifiers participate in matching. Caps Lock and the Fn bit
+    /// are device flags; keeping them meant a ⌘-click binding stopped matching
+    /// the moment Caps Lock was on.
+    static let relevantModifiers: NSEvent.ModifierFlags = [.control, .option, .shift, .command]
+
     init(keyCode: UInt16, flags: NSEvent.ModifierFlags, keyLabel: String, mouseButton: Int? = nil) {
         self.keyCode = keyCode
-        self.modifiers = flags.intersection(.deviceIndependentFlagsMask).rawValue
+        self.modifiers = flags.intersection(Self.relevantModifiers).rawValue
         self.keyLabel = keyLabel
         self.mouseButton = mouseButton
     }
 
-    /// Hand-edited configs can carry device-dependent flag bits; the synthesized
-    /// decoder would keep them, breaking dedup and event-side comparisons.
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         keyCode = try container.decode(UInt16.self, forKey: .keyCode)
         modifiers = (try container.decodeIfPresent(UInt.self, forKey: .modifiers) ?? 0)
-            & NSEvent.ModifierFlags.deviceIndependentFlagsMask.rawValue
+            & Self.relevantModifiers.rawValue
         keyLabel = try container.decodeIfPresent(String.self, forKey: .keyLabel) ?? ""
         mouseButton = try container.decodeIfPresent(Int.self, forKey: .mouseButton)
     }
@@ -521,6 +524,22 @@ enum ReticleGrid: String, CaseIterable, Codable {
     case all = "All Grids + Areas"
 
     var title: String { rawValue }
+
+    /// 1.2 wrote "Quarters (4×1)" (no spaces). Decoding it as unknown threw and
+    /// quarantined the whole config, resetting every setting on upgrade.
+    init(from decoder: Decoder) throws {
+        let raw = try decoder.singleValueContainer().decode(String.self)
+        if raw == "Quarters (4×1)" {
+            self = .quarters
+            return
+        }
+        guard let value = ReticleGrid(rawValue: raw) else {
+            throw DecodingError.dataCorruptedError(
+                in: try decoder.singleValueContainer(),
+                debugDescription: "Unknown reticle grid '\(raw)'")
+        }
+        self = value
+    }
 }
 
 enum SidebarPosition: String, Codable, CaseIterable {
@@ -943,6 +962,9 @@ final class ConfigStore {
 
     private let fileURL: URL
     private var onChangeWorkItem: DispatchWorkItem?
+    /// Set when an unreadable config could not be moved aside. Saving would
+    /// overwrite the only recoverable copy, so writes are refused for the session.
+    private var readOnly = false
 
     private convenience init() {
         self.init(baseDirectory: nil)
@@ -957,18 +979,24 @@ final class ConfigStore {
                                          attributes: [.posixPermissions: 0o700])
         fileURL = base.appendingPathComponent("config.json")
 
-        if let data = try? Data(contentsOf: fileURL) {
-            if let stored = try? JSONDecoder().decode(Config.self, from: data) {
-                config = stored
-            } else {
-                // Corrupt config: keep it for recovery instead of letting the
-                // next save overwrite the only copy with defaults.
-                let bak = fileURL.appendingPathExtension("corrupt-\(Int(Date().timeIntervalSince1970))")
-                try? FileManager.default.moveItem(at: fileURL, to: bak)
+        guard fileManager.fileExists(atPath: fileURL.path) else {
+            config = Config.makeDefault()
+            return
+        }
+        do {
+            let data = try Data(contentsOf: fileURL)
+            config = try JSONDecoder().decode(Config.self, from: data)
+        } catch {
+            // Corrupt or unreadable config: keep it for recovery instead of
+            // letting the next save overwrite the only copy with defaults.
+            let bak = fileURL.appendingPathExtension("corrupt-\(Int(Date().timeIntervalSince1970))")
+            do {
+                try fileManager.moveItem(at: fileURL, to: bak)
                 print("Ngotak: config.json was unreadable; moved to \(bak.lastPathComponent) and reset to defaults")
-                config = Config.makeDefault()
+            } catch {
+                readOnly = true
+                print("Ngotak: config.json was unreadable and could not be preserved; automatic saves disabled")
             }
-        } else {
             config = Config.makeDefault()
         }
     }
@@ -993,12 +1021,21 @@ final class ConfigStore {
             return false
         }
         if let shortcut {
-            // A key combination can only belong to one action.
-            for (key, existing) in config.shortcuts where key != action.rawValue
-                && existing.keyCode == shortcut.keyCode
-                && existing.modifiers == shortcut.modifiers
-                && existing.mouseButton == shortcut.mouseButton {
-                config.shortcuts[key] = nil
+            // A key combination can only belong to one action. Compare the
+            // modifiers Carbon actually registers (Caps Lock/Fn are ignored)
+            // and treat same-button mouse bindings as collisions even when a
+            // stale keyCode differs.
+            for (key, existing) in config.shortcuts where key != action.rawValue {
+                let collides: Bool
+                if let button = shortcut.mouseButton {
+                    collides = existing.mouseButton == button
+                        && existing.carbonModifiers == shortcut.carbonModifiers
+                } else {
+                    collides = existing.mouseButton == nil
+                        && existing.keyCode == shortcut.keyCode
+                        && existing.carbonModifiers == shortcut.carbonModifiers
+                }
+                if collides { config.shortcuts[key] = nil }
             }
         }
         config.shortcuts[action.rawValue] = shortcut
@@ -1032,6 +1069,10 @@ final class ConfigStore {
     }
 
     func save() {
+        guard !readOnly else {
+            print("Ngotak: config save skipped — previous file could not be preserved")
+            return
+        }
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         do {

@@ -36,7 +36,7 @@ button to open the right settings pane. Re-enable, then relaunch.
 
 ## Windows move but land slightly off
 
-- Check **Settings → Gaps** — a non-zero gap intentionally insets windows.
+- Check **Settings → General → Gaps** — a non-zero gap intentionally insets windows.
 - On a mixed-DPI setup, verify the window is on the display you expect.
   Ngotak converts between Accessibility (top-left origin) and Cocoa
   (bottom-left origin) coordinates using the main display's height.

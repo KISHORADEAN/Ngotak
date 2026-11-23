@@ -42,4 +42,28 @@ final class WindowGeometryTests: XCTestCase {
         XCTAssertNil(WindowGeometry.normalized(CGRect(x: 0, y: 0, width: 10, height: 10),
                                                 in: .zero))
     }
+
+    func testClampHandlesNegativeSize() {
+        let bounds = CGRect(x: 0, y: 0, width: 500, height: 400)
+        let result = WindowGeometry.clamp(CGRect(x: 10, y: 10, width: -50, height: -20),
+                                          to: bounds)
+        XCTAssertGreaterThanOrEqual(result.width, 0)
+        XCTAssertGreaterThanOrEqual(result.height, 0)
+        XCTAssertGreaterThanOrEqual(result.minX, bounds.minX)
+        XCTAssertGreaterThanOrEqual(result.minY, bounds.minY)
+        XCTAssertLessThanOrEqual(result.maxX, bounds.maxX)
+        XCTAssertLessThanOrEqual(result.maxY, bounds.maxY)
+    }
+
+    func testIntersectionDetectsDisconnectedDisplay() {
+        let connected = [CGRect(x: 0, y: 0, width: 1000, height: 800),
+                         CGRect(x: -1200, y: 0, width: 1200, height: 800)]
+
+        XCTAssertTrue(WindowGeometry.intersects(
+            CGRect(x: 900, y: 100, width: 300, height: 300), anyOf: connected))
+        XCTAssertFalse(WindowGeometry.intersects(
+            CGRect(x: 2000, y: 100, width: 300, height: 300), anyOf: connected))
+        XCTAssertTrue(WindowGeometry.intersects(
+            CGRect(x: -1100, y: 100, width: 300, height: 300), anyOf: connected))
+    }
 }

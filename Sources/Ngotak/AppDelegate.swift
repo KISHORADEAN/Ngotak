@@ -17,6 +17,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
 
+        // Hung or unresponsive target apps used to block every AX call for the
+        // system default (~6s), freezing drags and layout restores.
+        AXUIElementSetMessagingTimeout(AXUIElementCreateSystemWide(), 0.75)
+
         // One agent only: two copies would fight over the same Carbon hotkeys
         // and the same LaunchAgent label. Second launch just surfaces the first.
         let bundleID = Bundle.main.bundleIdentifier ?? "com.ngotak.app"
@@ -75,13 +79,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         setupStatusItem()
 
-        _ = AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt": true] as CFDictionary)
-
         // A menu-bar-only app with no window looks like it failed to launch.
         // Show Settings on every manual launch; the login item passes
         // --background so it starts quietly.
         let launchedInBackground = CommandLine.arguments.contains("--background")
         if !launchedInBackground {
+            _ = AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt": true] as CFDictionary)
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
                 self?.openSettings()
             }
@@ -103,6 +106,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let trusted = AXIsProcessTrusted()
         if accessibilityWasTrusted && !trusted {
             presentAccessibilityAlert(revoked: true)
+        } else if !accessibilityWasTrusted && trusted {
+            // Observers skipped while untrusted can attach now.
+            AppRuleManager.shared.start()
         }
         accessibilityWasTrusted = trusted
     }
@@ -228,6 +234,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func rebuildMenu() {
         let menu = NSMenu()
 
+        if !AXIsProcessTrusted() {
+            let warning = NSMenuItem(title: "Accessibility Permission Required…",
+                                     action: #selector(checkAccessibility),
+                                     keyEquivalent: "")
+            warning.target = self
+            warning.image = NSImage(systemSymbolName: "exclamationmark.triangle",
+                                    accessibilityDescription: nil)
+            menu.addItem(warning)
+            menu.addItem(.separator())
+        }
+
         let quickActions: [WindowAction] = [.leftHalf, .rightHalf, .topHalf, .bottomHalf,
                                             .topLeft, .topRight, .bottomLeft, .bottomRight,
                                             .maximize, .center]
@@ -302,12 +319,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                                       keyEquivalent: ",")
         settingsItem.target = self
         menu.addItem(settingsItem)
-
-        let permissionItem = NSMenuItem(title: "Check Accessibility Permission…",
-                                        action: #selector(checkAccessibility),
-                                        keyEquivalent: "")
-        permissionItem.target = self
-        menu.addItem(permissionItem)
 
         let aboutItem = NSMenuItem(title: "About Ngotak",
                                    action: #selector(showAbout),
@@ -461,10 +472,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Quits Ngotak and opens a fresh instance (useful after an Accessibility
     /// grant, which macOS ties to the ad-hoc-signed build identity).
     @objc func relaunch() {
-        NSWorkspace.shared.open(URL(fileURLWithPath: Bundle.main.bundlePath))
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
-            NSApp.terminate(nil)
-        }
+        let configuration = NSWorkspace.OpenConfiguration()
+        configuration.createsNewApplicationInstance = true
+        NSWorkspace.shared.openApplication(
+            at: URL(fileURLWithPath: Bundle.main.bundlePath),
+            configuration: configuration) { _, _ in
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+                    NSApp.terminate(nil)
+                }
+            }
     }
 
     @objc private func checkAccessibility() {

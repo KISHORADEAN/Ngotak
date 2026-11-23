@@ -28,9 +28,12 @@ final class IntelligenceEngine {
         var matches: [(suggestion: LayoutSuggestion, priority: Int)] = []
         for rule in settings.rules where rule.enabled && rule.matches(context) {
             if !ignoringCooldown,
-               let last = settings.lastSuggestionAt[rule.id.uuidString],
-               now.timeIntervalSince(last) < settings.cooldown {
-                continue
+               let last = settings.lastSuggestionAt[rule.id.uuidString] {
+                // A clock set backwards makes elapsed negative. Treat that as
+                // "not on cooldown" instead of suppressing the rule until the
+                // wall clock catches up (possibly across restarts).
+                let elapsed = now.timeIntervalSince(last)
+                if elapsed >= 0 && elapsed < settings.cooldown { continue }
             }
             let confidence = rule.confidence(for: context)
             guard confidence >= settings.minimumConfidence else { continue }

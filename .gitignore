@@ -8,5 +8,12 @@ xcuserdata/
 DerivedData/
 .env
 *.p12
+*.p8
+AuthKey_*.p8
+*.cer
 *.mobileprovision
 *.provisionprofile
+*.dmg
+*.pkg
+*.zip
+*.xcarchive

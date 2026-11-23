@@ -6,10 +6,10 @@ This file exists so that the repository's default legal position is explicit:
 with no license grant, the code is all rights reserved, and nobody may copy,
 modify, or redistribute it beyond what copyright law allows.
 
-This is a release blocker for public distribution. Before publishing a public
-repository or binary release, the release owner must choose a license and
-replace this file with the chosen license text. Candidates that fit a native
-macOS utility:
+This is a release blocker for binary distribution. Before publishing a binary
+release, the release owner must choose a license and replace this file with the
+chosen license text. (The source repository is already public; that is a
+separate owner decision.) Candidates that fit a native macOS utility:
 
 - MIT — permissive, simple, widely understood
 - Apache-2.0 — permissive with an explicit patent grant

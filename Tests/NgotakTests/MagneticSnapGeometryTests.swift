@@ -74,4 +74,29 @@ final class MagneticSnapGeometryTests: XCTestCase {
         XCTAssertTrue(MagneticSnapGeometry.keepAttracted(distance: 30, enterRadius: 24))
         XCTAssertFalse(MagneticSnapGeometry.keepAttracted(distance: 40, enterRadius: 24))
     }
+
+    func testAsymmetricGapsUseTheInsetForEachEdge() {
+        let guides = MagneticSnapGeometry.displayGuides(
+            visibleFrame: CGRect(x: 0, y: 0, width: 1000, height: 800),
+            displayID: 1,
+            edgeDistance: 10,
+            includeCenters: false,
+            insets: (left: 20, right: 4, top: 2, bottom: 6))
+
+        func guide(_ target: SnapTarget) -> Guide? {
+            guides.first { $0.target == target }
+        }
+        XCTAssertEqual(guide(.displayLeftEdge(displayID: 1))?.inset, 20)
+        XCTAssertEqual(guide(.displayRightEdge(displayID: 1))?.inset, 4)
+        XCTAssertEqual(guide(.displayTopEdge(displayID: 1))?.inset, 2)
+        XCTAssertEqual(guide(.displayBottomEdge(displayID: 1))?.inset, 6)
+
+        let dragged = CGRect(x: 950, y: 100, width: 30, height: 100)
+        guard let right = guide(.displayRightEdge(displayID: 1)) else {
+            return XCTFail("missing right guide")
+        }
+        let frame = MagneticSnapGeometry.alignedFrame(
+            dragged: dragged, guide: right, line: .max)
+        XCTAssertEqual(frame.maxX, 996)
+    }
 }

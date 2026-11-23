@@ -18,6 +18,24 @@ in any script or file.
 | `NGOTAK_ENTITLEMENTS` | no | `Resources/Ngotak.entitlements` | Entitlements plist |
 | `NGOTAK_APP` | no | `dist/Ngotak.app` | Bundle to sign |
 
+## CI release secrets
+
+The `Release` workflow reads these GitHub Actions secrets. None are stored in
+the repository.
+
+| Secret | Used for |
+| --- | --- |
+| `APPLE_CERTIFICATE_P12` | base64 of the Developer ID Application `.p12` |
+| `APPLE_CERTIFICATE_PASSWORD` | password for that `.p12` |
+| `KEYCHAIN_PASSWORD` | temporary keychain password on the runner |
+| `NGOTAK_SIGN_IDENTITY` | exact `Developer ID Application: …` identity |
+| `NGOTAK_TEAM_ID` | Apple Developer team ID |
+| `NGOTAK_APPLE_ID` | Apple ID for notarization |
+| `NGOTAK_APP_PASSWORD` | app-specific password for that Apple ID |
+
+Without them the workflow builds and tests an unsigned artifact but never
+creates a GitHub Release.
+
 List available identities with:
 
 ```sh

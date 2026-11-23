@@ -89,6 +89,74 @@ final class IntelligenceTests: XCTestCase {
         XCTAssertEqual(engine.recommend(context: context(), settings: settings, now: later).count, 1)
     }
 
+    func testCooldownEndsExactlyAtBoundary() {
+        let rule = IntelligenceRule(
+            name: "Research",
+            groups: [["com.apple.Safari"]],
+            baseConfidence: 0.9,
+            slots: [IntelligenceRule.Slot(source: .group, index: 0,
+                                          x: 0, y: 0, width: 1, height: 1)])
+        var settings = IntelligenceSettings()
+        settings.enabled = true
+        settings.rules = [rule]
+        settings.cooldown = 300
+        settings.lastSuggestionAt[rule.id.uuidString] = Date(timeIntervalSince1970: 1_000)
+        let engine = IntelligenceEngine(store: Self.temporaryStore())
+
+        XCTAssertEqual(engine.recommend(
+            context: context(), settings: settings,
+            now: Date(timeIntervalSince1970: 1_300)).count, 1)
+        XCTAssertTrue(engine.recommend(
+            context: context(), settings: settings,
+            now: Date(timeIntervalSince1970: 1_299)).isEmpty)
+    }
+
+    func testCooldownDoesNotTrustAClockMovedBackwards() {
+        let rule = IntelligenceRule(
+            name: "Research",
+            groups: [["com.apple.Safari"]],
+            baseConfidence: 0.9,
+            slots: [IntelligenceRule.Slot(source: .group, index: 0,
+                                          x: 0, y: 0, width: 1, height: 1)])
+        var settings = IntelligenceSettings()
+        settings.enabled = true
+        settings.rules = [rule]
+        settings.cooldown = 300
+        // Persisted on a clock that was ahead; the current clock is behind.
+        settings.lastSuggestionAt[rule.id.uuidString] = Date(timeIntervalSince1970: 10_000)
+        let engine = IntelligenceEngine(store: Self.temporaryStore())
+
+        XCTAssertEqual(engine.recommend(
+            context: context(), settings: settings,
+            now: Date(timeIntervalSince1970: 1_000)).count, 1)
+    }
+
+    func testHistoryConfidenceIsClampedOnDecode() throws {
+        let json = #"{"confidence":1e300,"id":"00000000-0000-0000-0000-000000000001","ruleID":"00000000-0000-0000-0000-000000000002","title":"T","date":0,"accepted":false}"#
+        let entry = try JSONDecoder().decode(SuggestionHistoryEntry.self,
+                                             from: Data(json.utf8))
+        XCTAssertEqual(entry.confidence, 1)
+    }
+
+    func testConfidencePercentCannotOverflow() {
+        let suggestion = LayoutSuggestion(
+            ruleID: UUID(), title: "T", rationale: "",
+            confidence: 1e300,
+            windows: [SuggestedWindow(bundleID: "a", x: 0, y: 0, width: 1, height: 1)])
+        XCTAssertEqual(suggestion.confidencePercent, 100)
+
+        let entry = SuggestionHistoryEntry(id: UUID(), ruleID: UUID(), title: "T",
+                                           date: Date(), confidence: .nan, accepted: false)
+        XCTAssertEqual(entry.confidence, 0)
+    }
+
+    func testRuleConfidenceRejectsNaN() {
+        let rule = IntelligenceRule(name: "R", groups: [["com.apple.Safari"]],
+                                    baseConfidence: .nan)
+        XCTAssertEqual(rule.baseConfidence, 0.6)
+        XCTAssertEqual(rule.confidence(for: context()), 0.6, accuracy: 0.0001)
+    }
+
     func testMinimumConfidenceFiltersWeakMatches() {
         let rule = IntelligenceRule(
             name: "Weak",

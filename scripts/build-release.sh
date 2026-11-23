@@ -77,9 +77,9 @@ if [ -n "${NGOTAK_SIGN_IDENTITY:-}" ]; then
     || die "NGOTAK_SIGN_IDENTITY is set but scripts/sign-app.sh does not exist"
   note "Signing with identity: $NGOTAK_SIGN_IDENTITY"
   if [ -x scripts/sign-app.sh ]; then
-    scripts/sign-app.sh "$STAGE_APP"
+    NGOTAK_APP="$STAGE_APP" scripts/sign-app.sh
   else
-    bash scripts/sign-app.sh "$STAGE_APP"
+    NGOTAK_APP="$STAGE_APP" bash scripts/sign-app.sh
   fi
   codesign --verify --strict --verbose=2 "$STAGE_APP"
   SIGNED=1

@@ -33,4 +33,4 @@ The tokens and shared views live in `Sources/Ngotak/UI/NgotakDesignSystem.swift`
 
 ## Current adoption
 
-The Settings sidebar shell, pane section labels, hint text, and footer typography use the tokens. Cards and row-based layout are introduced pane by pane in the Settings redesign phase; see `UI_AUDIT.md`.
+The Settings sidebar shell, pane section labels, hint text, and footer typography use the tokens. All settings panes except Keyboard Shortcuts use `SettingsCard`/`SettingsRow` with native switches, popups, and sliders; Keyboard Shortcuts keeps a searchable recorder list because each row edits a key binding rather than a preference. See `UI_AUDIT.md`.

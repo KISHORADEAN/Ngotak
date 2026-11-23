@@ -18,19 +18,26 @@ final class AppRuleManager {
 
     deinit {
         NotificationCenter.default.removeObserver(self)
+        NSWorkspace.shared.notificationCenter.removeObserver(self)
     }
 
     func start() {
         stop()
-        for app in NSWorkspace.shared.runningApplications {
-            attachObserver(to: app)
+        // AX observers cannot attach before the app is trusted. Keep the
+        // workspace observers live so trust gained later can reattach.
+        if AXIsProcessTrusted() {
+            for app in NSWorkspace.shared.runningApplications {
+                attachObserver(to: app)
+            }
         }
-        NotificationCenter.default.addObserver(
+        // NSWorkspace posts on its own notification center, not .default.
+        // Registering on .default meant launched/terminated apps were never seen.
+        NSWorkspace.shared.notificationCenter.addObserver(
             self,
             selector: #selector(appLaunched(_:)),
             name: NSWorkspace.didLaunchApplicationNotification,
             object: nil)
-        NotificationCenter.default.addObserver(
+        NSWorkspace.shared.notificationCenter.addObserver(
             self,
             selector: #selector(appTerminated(_:)),
             name: NSWorkspace.didTerminateApplicationNotification,
@@ -38,11 +45,14 @@ final class AppRuleManager {
     }
 
     func stop() {
-        for (_, entry) in observers {
+        for (pid, entry) in observers {
+            let application = AXUIElementCreateApplication(pid)
+            AXObserverRemoveNotification(entry.observer, application,
+                                         kAXWindowCreatedNotification as CFString)
             CFRunLoopRemoveSource(CFRunLoopGetMain(), entry.source, .defaultMode)
         }
         observers.removeAll()
-        NotificationCenter.default.removeObserver(self)
+        NSWorkspace.shared.notificationCenter.removeObserver(self)
     }
 
     @objc private func appLaunched(_ notification: Notification) {

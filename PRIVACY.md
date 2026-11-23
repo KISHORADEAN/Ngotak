@@ -15,7 +15,7 @@ claim below can be checked in the repository.
 | Cloud dependency for Ngotak Intelligence? | **No.** Rules and suggestions are computed on-device. |
 | Are window titles read? | **Yes**, through Accessibility, to match saved layouts and workspaces. |
 | Are window titles transmitted? | **No.** They are stored only on this Mac. |
-| Does it collect app usage? | It stores which apps were in a saved layout, locally, only when you save one. |
+| Does it collect app usage? | It stores the apps and window titles in layouts you save, and the last 50 Intelligence suggestion titles and dates. Locally only. |
 
 ## Network
 
@@ -37,13 +37,13 @@ All data lives in `~/Library/Application Support/Ngotak/` (directory mode
 
 | File | Contents | Why |
 | --- | --- | --- |
-| `config.json` | Preferences: shortcuts, snap behaviour, gaps, menu bar icon, per-app rules, Intelligence settings, window titles used by your own rules | To restore your setup |
+| `config.json` | Preferences: shortcuts, snap behaviour, gaps, menu bar icon, per-app rules, Intelligence settings and the last 50 suggestion titles/dates | To restore your setup and show recent suggestions |
 | `workspaces.json` | Saved workspace profiles, including bundle identifiers and **window titles** of the windows they captured | To find the same windows again on restore |
 | `layouts.json` | Saved layouts: window frames, bundle identifiers, window titles | To restore window positions |
 | `todo.json` | The text of your floating todo list | To persist the list |
 
-`config.json`, `workspaces.json`, and `layouts.json` are created by normal
-preference writes; `todo.json` is written with mode `0600`.
+All four files are written atomically with mode `0600`; the containing directory
+is `0700`.
 
 Uninstalling Ngotak does not delete this folder. Remove it manually if you want
 a clean slate:
@@ -69,8 +69,12 @@ Accessibility API.
 Window titles are:
 
 - read only for windows of applications you interact with or save
-- stored only when you explicitly save a layout or workspace profile
+- stored when you explicitly save a layout or workspace profile, and as the
+  title of the last 50 Intelligence suggestions
 - never transmitted, logged to a remote service, or shared with other apps
+
+The hidden `--layout-dump` diagnostic prints bundle identifiers and window
+titles to the terminal when you run it yourself.
 
 Ngotak does not read window contents, take screenshots, or use Screen
 Recording. Ngotak Intelligence makes suggestions from the frontmost app, window
@@ -81,7 +85,8 @@ geometry, and your saved preferences — all on-device.
 `print()` output goes to stderr/stdout and is visible only if you launch the
 binary from a terminal or read the system log. It contains operational
 messages such as "registered 49 hotkeys" and error strings. It does not
-include window titles or file contents.
+include window titles or file contents (except `--layout-dump`, which you must
+invoke yourself and which prints titles to that terminal).
 
 ## Children's privacy
 

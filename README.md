@@ -44,9 +44,10 @@ itself, no telemetry.
 
 ## Install
 
-1. Download `Ngotak-1.3.0.dmg` from the releases page.
-2. Open it, drag **Ngotak** to **Applications**, and launch it.
-3. Grant Accessibility permission when asked, then quit and reopen Ngotak.
+No release has been published yet. Until a signed `v1.3.0` release exists,
+build from source with the steps in [INSTALLATION.md](INSTALLATION.md#building-from-source).
+When a release is published: download `Ngotak-1.3.0.dmg`, drag **Ngotak** to
+**Applications**, launch it, then grant Accessibility permission and reopen it.
 
 Full steps: [INSTALLATION.md](INSTALLATION.md). If something does not work:
 [TROUBLESHOOTING.md](TROUBLESHOOTING.md).
@@ -62,6 +63,9 @@ Full steps: [INSTALLATION.md](INSTALLATION.md). If something does not work:
 | [SECURITY.md](SECURITY.md) | Threat model, private APIs, vulnerability reporting |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | Build, test, project layout, rules |
 | [RELEASE_QA.md](RELEASE_QA.md) | What was tested, and what was not |
+| [RELEASE_AUDIT.md](RELEASE_AUDIT.md) | Release readiness and blockers |
+| [BUG_HUNT_REPORT.md](BUG_HUNT_REPORT.md) | Confirmed bugs, risks, missing tests |
+| [POST_PUSH_AUDIT.md](POST_PUSH_AUDIT.md) | Repository state and verification after 1.3 |
 | [docs/UPDATE_SYSTEM.md](docs/UPDATE_SYSTEM.md) | Future update system (not in 1.3) |
 | [docs/PROVENANCE.md](docs/PROVENANCE.md) | How the action set was derived |
 | [docs/DESIGN_SYSTEM.md](docs/DESIGN_SYSTEM.md) | UI tokens, shared components, and usage rules |
@@ -133,7 +137,7 @@ by, or shipped by the authors of any other window manager.
 - **App rules**: per-app snap-on-open — when a configured app opens a window it is
   immediately snapped (Settings → Extras → App Rules).
 - **Menu bar icon**: monochrome or accent-colored symbol, adjustable size, or
-  completely hidden (Settings → Extras → Menu Bar Icon).
+  completely hidden (Settings → Appearance → Menu Bar Icon).
 - Move animations: window geometry changes tween over a configurable duration
   (Settings → Extras).
 - Ignore list for apps with non-standard drag behavior.
@@ -276,8 +280,8 @@ Note: when the screen is locked (or the display sleeps), macOS hides windows fro
 the Accessibility API, so geometry-dependent diagnostics report no windows. Unlock
 the display first.
 
-Ngotak needs Accessibility only to read and set window geometry. It does not
-inspect window contents.
+Ngotak needs Accessibility to read and set window geometry and to read window
+titles for layout and workspace matching. It does not inspect window contents.
 
 ## Project layout
 
@@ -311,7 +315,10 @@ Sources/Ngotak/
   ReticleOverlay.swift        Reticle overlay window
   ThrowManager.swift          Velocity-based window throw between displays
   MouseTriggerManager.swift   Mouse-button + modifier-only triggers
-  SettingsWindowController.swift  General / Shortcuts / Snap Areas / Extras UI
+  SettingsWindowController.swift  Settings UI: General, Appearance, Snap Areas,
+                                  Magnetic Snap, Workspace, Intelligence,
+                                  Shortcuts, Extras
+  UI/NgotakDesignSystem.swift     Shared colors, typography, controls
   Layouts.swift               Save, apply and auto-restore window layouts
   Todo.swift                  Floating todo list + persistence
   LaunchAtLogin.swift         LaunchAgent helper
@@ -355,5 +362,5 @@ fix.
 ## License
 
 **No license has been selected yet.** See [LICENSE](LICENSE) — the file is an
-explicit placeholder and a release blocker for public distribution. Until a
+explicit placeholder and a release blocker for binary distribution. Until a
 license is chosen, all rights are reserved.

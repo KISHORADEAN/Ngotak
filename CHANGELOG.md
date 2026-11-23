@@ -22,7 +22,7 @@ Versions use `MAJOR.MINOR.PATCH`.
   network, API keys, or model files. Rules match running application groups,
   expose confidence and priority, support cooldowns, and never move a window
   without an explicit Apply.
-- **Unit test suite** — 36 XCTest cases covering magnetic snap geometry,
+- **Unit test suite** — 59 XCTest cases covering magnetic snap geometry,
   Intelligence rules and cooldowns, workspace matching/persistence/migration,
   and shared window geometry.
 
@@ -30,16 +30,22 @@ Versions use `MAJOR.MINOR.PATCH`.
 
 - Settings now uses a sidebar with a dedicated Appearance pane, semantic design
   tokens, grouped section labels, and readable hint text. Controls that depend
-  on a disabled feature are disabled with it.
+  on a disabled feature are disabled with it. Every settings pane groups
+  related controls into cards with native switches and trailing controls, and
+  Keyboard Shortcuts gains a search field and feedback when a combination is
+  already taken.
 - Destructive settings actions (clearing ignored apps, exclusions, suggestion
   history, completed tasks, and deleting a snap area) ask for confirmation.
   Invalid numeric input and failed config import/export or launch-at-login
   changes now show feedback instead of failing silently.
-- The Snap Areas pane scrolls at small window sizes; the todo list gains
-  per-row delete, strikethrough for completed tasks, and an empty state.
+- The Snap Areas pane scrolls at small window sizes, shows an empty state, and
+  lets an existing area be dragged to a new position on the preview. The todo
+  list gains per-row delete, strikethrough for completed tasks, and an empty
+  state.
 - The Intelligence card uses native popover material, appears on the screen
-  under the pointer, makes Dismiss the default action, and states that Ngotak
-  moves windows only when Apply is clicked.
+  under the pointer, makes Dismiss the default action, closes on Escape, pauses
+  auto-dismiss while the pointer rests on it, and states that Ngotak moves
+  windows only when Apply is clicked.
 - Window move animations respect Reduce Motion.
 - Corrupt persistence files are quarantined as `<name>.corrupt-<timestamp>`
   instead of being overwritten, so the only copy of a user's data is never

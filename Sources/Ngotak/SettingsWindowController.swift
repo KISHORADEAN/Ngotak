@@ -165,36 +165,46 @@ final class SnapAreaPreviewView: NSView {
 
     var onCreate: ((CGRect) -> Void)?
     var onSelect: ((UUID?) -> Void)?
+    var onUpdate: ((UUID, CGRect) -> Void)?
 
     private var dragStart: NSPoint?
     private var dragCurrent: NSPoint?
+    private var movingID: UUID?
+    private var moveOrigin: CGRect?
+    private var moveStart: NSPoint?
+    private var movePreview: CGRect?
 
     private var canvas: CGRect {
         bounds.insetBy(dx: 18, dy: 18)
     }
 
     override func draw(_ dirtyRect: NSRect) {
-        NSColor.windowBackgroundColor.setFill()
+        Theme.Color.background.setFill()
         bounds.fill()
 
         let screenRect = canvas
         let rounding: CGFloat = 10
         let screenPath = NSBezierPath(roundedRect: screenRect, xRadius: rounding, yRadius: rounding)
-        NSColor.underPageBackgroundColor.setFill()
+        Theme.Color.card.setFill()
         screenPath.fill()
-        Theme.Color.textSecondary.withAlphaComponent(0.35).setStroke()
+        Theme.Color.border.setStroke()
         screenPath.lineWidth = 1
         screenPath.stroke()
 
         // Menu bar hint.
         let menuBar = CGRect(x: screenRect.minX, y: screenRect.maxY - 14,
                              width: screenRect.width, height: 14)
-        Theme.Color.textSecondary.withAlphaComponent(0.12).setFill()
+        Theme.Color.textTertiary.withAlphaComponent(0.25).setFill()
         menuBar.fill()
 
         // Areas.
         for area in areas {
-            let rect = rectFor(area)
+            let rect: CGRect
+            if area.id == movingID, let movePreview {
+                rect = rectFor(movePreview)
+            } else {
+                rect = rectFor(area)
+            }
             let path = NSBezierPath(roundedRect: rect.insetBy(dx: 1, dy: 1), xRadius: 6, yRadius: 6)
             let selected = area.id == selectedID
             NSColor.controlAccentColor.withAlphaComponent(selected ? 0.45 : 0.22).setFill()
@@ -215,6 +225,29 @@ final class SnapAreaPreviewView: NSView {
             }
         }
 
+        // Empty state.
+        if areas.isEmpty, dragStart == nil, movingID == nil {
+            let title = "No snap areas yet"
+            let subtitle = "Drag anywhere on this display to create one."
+            let titleAttributes: [NSAttributedString.Key: Any] = [
+                .font: NSFont.systemFont(ofSize: 13, weight: .medium),
+                .foregroundColor: Theme.Color.textSecondary
+            ]
+            let subtitleAttributes: [NSAttributedString.Key: Any] = [
+                .font: NSFont.systemFont(ofSize: 11),
+                .foregroundColor: Theme.Color.textTertiary
+            ]
+            let titleSize = (title as NSString).size(withAttributes: titleAttributes)
+            let subtitleSize = (subtitle as NSString).size(withAttributes: subtitleAttributes)
+            let total = titleSize.height + 4 + subtitleSize.height
+            let top = screenRect.midY - total / 2
+            (subtitle as NSString).draw(at: CGPoint(x: screenRect.midX - subtitleSize.width / 2, y: top),
+                                        withAttributes: subtitleAttributes)
+            (title as NSString).draw(at: CGPoint(x: screenRect.midX - titleSize.width / 2,
+                                                 y: top + subtitleSize.height + 4),
+                                     withAttributes: titleAttributes)
+        }
+
         // In-progress rectangle.
         if let start = dragStart, let current = dragCurrent {
             let rect = NSRect(x: min(start.x, current.x), y: min(start.y, current.y),
@@ -226,20 +259,18 @@ final class SnapAreaPreviewView: NSView {
             NSBezierPath(rect: clipped).stroke()
         }
 
-        let hint = "Drag on the display to add a snap area. Click an area to select it."
-        let hintAttributes: [NSAttributedString.Key: Any] = [
-            .font: NSFont.systemFont(ofSize: 10),
-            .foregroundColor: Theme.Color.textSecondary
-        ]
-        (hint as NSString).draw(at: CGPoint(x: 18, y: 2), withAttributes: hintAttributes)
     }
 
     private func rectFor(_ area: SnapArea) -> CGRect {
+        rectFor(CGRect(x: area.x, y: area.y, width: area.width, height: area.height))
+    }
+
+    private func rectFor(_ normalized: CGRect) -> CGRect {
         let canvas = self.canvas
-        return CGRect(x: canvas.minX + canvas.width * area.x,
-                      y: canvas.minY + canvas.height * area.y,
-                      width: canvas.width * area.width,
-                      height: canvas.height * area.height)
+        return CGRect(x: canvas.minX + canvas.width * normalized.minX,
+                      y: canvas.minY + canvas.height * normalized.minY,
+                      width: canvas.width * normalized.width,
+                      height: canvas.height * normalized.height)
     }
 
     private func normalized(_ point: NSPoint) -> CGPoint {
@@ -249,17 +280,48 @@ final class SnapAreaPreviewView: NSView {
     }
 
     override func mouseDown(with event: NSEvent) {
-        dragStart = convert(event.locationInWindow, from: nil)
-        dragCurrent = dragStart
+        let point = convert(event.locationInWindow, from: nil)
+        if let hit = areas.reversed().first(where: { rectFor($0).insetBy(dx: -2, dy: -2).contains(point) }) {
+            onSelect?(hit.id)
+            movingID = hit.id
+            moveOrigin = CGRect(x: hit.x, y: hit.y, width: hit.width, height: hit.height)
+            moveStart = point
+            movePreview = moveOrigin
+            dragStart = nil
+            dragCurrent = nil
+            needsDisplay = true
+            return
+        }
+        dragStart = point
+        dragCurrent = point
         needsDisplay = true
     }
 
     override func mouseDragged(with event: NSEvent) {
-        dragCurrent = convert(event.locationInWindow, from: nil)
+        let point = convert(event.locationInWindow, from: nil)
+        if let origin = moveOrigin, let start = moveStart {
+            let canvas = self.canvas
+            let dx = (point.x - start.x) / canvas.width
+            let dy = (point.y - start.y) / canvas.height
+            let x = min(max(origin.minX + dx, 0), 1 - origin.width)
+            let y = min(max(origin.minY + dy, 0), 1 - origin.height)
+            movePreview = CGRect(x: x, y: y, width: origin.width, height: origin.height)
+        } else {
+            dragCurrent = point
+        }
         needsDisplay = true
     }
 
     override func mouseUp(with event: NSEvent) {
+        if let id = movingID, let preview = movePreview {
+            movingID = nil
+            moveOrigin = nil
+            moveStart = nil
+            movePreview = nil
+            needsDisplay = true
+            onUpdate?(id, preview)
+            return
+        }
         defer {
             dragStart = nil
             dragCurrent = nil
@@ -270,9 +332,7 @@ final class SnapAreaPreviewView: NSView {
         let distance = hypot(end.x - start.x, end.y - start.y)
 
         if distance < 6 {
-            let point = end
-            let hit = areas.reversed().first { rectFor($0).insetBy(dx: -2, dy: -2).contains(point) }
-            onSelect?(hit?.id)
+            onSelect?(nil)
             return
         }
 
@@ -294,10 +354,11 @@ final class SettingsWindowController: NSWindowController, NSTableViewDataSource,
 
     private let store = ConfigStore.shared
     private var recorders: [(WindowAction, ShortcutRecorderView)] = []
+    private var shortcutRows: [(category: ActionCategory, action: WindowAction, row: NSView)] = []
+    private var shortcutHeaders: [(ActionCategory, NSTextField)] = []
     private var accessibilityStatus: NSTextField?
     private var gapField: NSTextField?
     private var edgeGapFields: [String: NSTextField] = [:]
-    private var uniformGapCheckbox: NSButton?
     private var notchField: NSTextField?
 
     private let previewView = SnapAreaPreviewView()
@@ -313,7 +374,7 @@ final class SettingsWindowController: NSWindowController, NSTableViewDataSource,
     private var workspaceSummary: NSTextField?
     private var workspaceEmptyLabel: NSTextField?
     private var workspaceButtons: [NSButton] = []
-    private var workspaceLaunchCheckbox: NSButton?
+    private var workspaceLaunchCheckbox: NSSwitch?
     private var selectedWorkspaceID: UUID?
 
     // Magnetic Snap
@@ -322,11 +383,11 @@ final class SettingsWindowController: NSWindowController, NSTableViewDataSource,
     private var magneticStrengthSlider: NSSlider?
     private var magneticStrengthLabel: NSTextField?
     private var magneticExcludedLabel: NSTextField?
-    private var magneticShowIndicatorCheckbox: NSButton?
-    private var magneticEnableCheckbox: NSButton?
-    private var magneticAnimateCheckbox: NSButton?
-    private var magneticCentersCheckbox: NSButton?
-    private var magneticFixedCheckbox: NSButton?
+    private var magneticShowIndicatorCheckbox: NSSwitch?
+    private var magneticEnableCheckbox: NSSwitch?
+    private var magneticAnimateCheckbox: NSSwitch?
+    private var magneticCentersCheckbox: NSSwitch?
+    private var magneticFixedCheckbox: NSSwitch?
 
     // Intelligence
     private var intelligenceCooldownField: NSTextField?
@@ -334,9 +395,9 @@ final class SettingsWindowController: NSWindowController, NSTableViewDataSource,
     private var intelligenceHistoryStack: NSStackView?
     private var intelligenceContextLabel: NSTextField?
     private var intelligenceRulesStack: NSStackView?
-    private var intelligenceToggle: NSButton?
-    private var intelligenceAutomaticToggle: NSButton?
-    private var intelligenceContextToggle: NSButton?
+    private var intelligenceToggle: NSSwitch?
+    private var intelligenceAutomaticToggle: NSSwitch?
+    private var intelligenceContextToggle: NSSwitch?
 
     // Controls that only make sense while their feature is on.
     private var reticleDependentControls: [NSControl] = []
@@ -599,221 +660,106 @@ final class SettingsWindowController: NSWindowController, NSTableViewDataSource,
     // MARK: General
 
     private func buildGeneralPane() -> NSView {
-        let container = NSView()
+        let (container, stack) = makeScrollingStack()
 
-        let scrollView = NSScrollView()
-        scrollView.translatesAutoresizingMaskIntoConstraints = false
-        scrollView.hasVerticalScroller = true
-        scrollView.drawsBackground = false
-        container.addSubview(scrollView)
-
-        let document = FlippedView()
-        document.translatesAutoresizingMaskIntoConstraints = false
-        scrollView.documentView = document
-
-        let stack = NSStackView()
-        stack.orientation = .vertical
-        stack.alignment = .leading
-        stack.spacing = 12
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        document.addSubview(stack)
-
-        NSLayoutConstraint.activate([
-            document.widthAnchor.constraint(equalTo: scrollView.contentView.widthAnchor),
-            stack.leadingAnchor.constraint(equalTo: document.leadingAnchor, constant: 24),
-            stack.trailingAnchor.constraint(lessThanOrEqualTo: document.trailingAnchor, constant: -24),
-            stack.topAnchor.constraint(equalTo: document.topAnchor, constant: 20),
-            stack.bottomAnchor.constraint(equalTo: document.bottomAnchor, constant: -24)
-        ])
-
-        NSLayoutConstraint.activate([
-            scrollView.leadingAnchor.constraint(equalTo: container.leadingAnchor),
-            scrollView.trailingAnchor.constraint(equalTo: container.trailingAnchor),
-            scrollView.topAnchor.constraint(equalTo: container.topAnchor),
-            scrollView.bottomAnchor.constraint(equalTo: container.bottomAnchor)
-        ])
-
-        stack.addArrangedSubview(extrasHeader("Permissions"))
-
-        let accessibilityRow = NSStackView()
-        accessibilityRow.orientation = .horizontal
-        accessibilityRow.spacing = 12
-        let status = NSTextField(labelWithString: "Accessibility: checking…")
+        // Permissions
+        let status = NSTextField(labelWithString: "Checking…")
+        status.font = Theme.Font.secondary
         status.textColor = Theme.Color.textSecondary
         accessibilityStatus = status
-        let grantButton = NSButton(title: "Open Accessibility Settings…",
-                                   target: self,
-                                   action: #selector(openAccessibilitySettings))
-        accessibilityRow.addArrangedSubview(status)
-        accessibilityRow.addArrangedSubview(grantButton)
-        stack.addArrangedSubview(accessibilityRow)
+        let grant = NSButton(title: "Open Settings…", target: self,
+                             action: #selector(openAccessibilitySettings))
+        let permissionAccessory = NSStackView(views: [status, grant])
+        permissionAccessory.orientation = .horizontal
+        permissionAccessory.spacing = Theme.Spacing.m
+        addCard(makeCard([
+            makeRow("Accessibility",
+                    subtitle: "Required to move and resize other apps' windows. Grant access in System Settings → Privacy & Security → Accessibility, then relaunch Ngotak if snapping does not work.",
+                    accessory: permissionAccessory)
+        ]), to: stack)
 
-        let note = NSTextField(wrappingLabelWithString:
-            "Ngotak needs Accessibility access to move and resize windows of other apps. Grant access in System Settings → Privacy & Security → Accessibility, then relaunch Ngotak if snapping does not work.")
-        note.textColor = Theme.Color.textSecondary
-        note.preferredMaxLayoutWidth = 600
-        stack.addArrangedSubview(note)
+        // Dragging
+        addCard(makeCard([
+            toggleRow("Snap windows by dragging", on: store.config.dragToSnapEnabled,
+                      action: #selector(toggleDragSnap)),
+            toggleRow("Use custom snap areas with no modifier", on: store.config.dragWithoutModifier,
+                      action: #selector(toggleNoModifierDrag)),
+            toggleRow("Snap to screen edges and corners",
+                      subtitle: "Hold ⌃⌥ while dragging. Custom snap areas are configured in Snap Areas.",
+                      on: store.config.dragModifiers != 0,
+                      action: #selector(toggleEdgeSnap)),
+            toggleRow("Cycle sizes when repeating half actions",
+                      subtitle: "½ → ⅔ → ⅓", on: store.config.cycleHalfSizes,
+                      action: #selector(toggleCycle)),
+            toggleRow("Move the cursor with windows across displays", on: store.config.moveCursorWithWindow,
+                      action: #selector(toggleMoveCursor)),
+            toggleRow("Allow any shortcut, including keys without modifiers",
+                      on: store.config.allowAnyShortcut,
+                      action: #selector(toggleAllowAnyShortcut)),
+            toggleRow("Double-clicking a title bar maximizes or restores",
+                      on: store.config.doubleClickTitleBar,
+                      action: #selector(toggleDoubleClickTitleBar))
+        ]), to: stack)
 
-        stack.addArrangedSubview(separator())
-
-        stack.addArrangedSubview(extrasHeader("Dragging"))
-
-        let dragCheckbox = NSButton(checkboxWithTitle: "Snap windows by dragging",
-                                    target: self,
-                                    action: #selector(toggleDragSnap(_:)))
-        dragCheckbox.state = store.config.dragToSnapEnabled ? .on : .off
-        stack.addArrangedSubview(dragCheckbox)
-
-        let noModifierCheckbox = NSButton(checkboxWithTitle: "Use custom snap areas with no modifier",
-                                          target: self,
-                                          action: #selector(toggleNoModifierDrag(_:)))
-        noModifierCheckbox.state = store.config.dragWithoutModifier ? .on : .off
-        stack.addArrangedSubview(noModifierCheckbox)
-
-        let edgeCheckbox = NSButton(checkboxWithTitle: "Snap to screen edges and corners while holding ⌃⌥",
-                                    target: self,
-                                    action: #selector(toggleEdgeSnap(_:)))
-        edgeCheckbox.state = store.config.dragModifiers != 0 ? .on : .off
-        stack.addArrangedSubview(edgeCheckbox)
-
-        let dragHint = NSTextField(wrappingLabelWithString:
-            "Custom snap areas are configured in the Snap Areas tab. Edge snapping requires the modifier keys.")
-        dragHint.textColor = Theme.Color.textSecondary
-        dragHint.preferredMaxLayoutWidth = 600
-        stack.addArrangedSubview(dragHint)
-
-        let cycleCheckbox = NSButton(checkboxWithTitle: "Cycle sizes when repeating half actions (½ → ⅔ → ⅓)",
-                                     target: self,
-                                     action: #selector(toggleCycle(_:)))
-        cycleCheckbox.state = store.config.cycleHalfSizes ? .on : .off
-        stack.addArrangedSubview(cycleCheckbox)
-
-        let cursorCheckbox = NSButton(checkboxWithTitle: "Move the cursor with windows across displays",
-                                      target: self,
-                                      action: #selector(toggleMoveCursor(_:)))
-        cursorCheckbox.state = store.config.moveCursorWithWindow ? .on : .off
-        stack.addArrangedSubview(cursorCheckbox)
-
-        let anyShortcutCheckbox = NSButton(checkboxWithTitle: "Allow any shortcut, including keys without modifiers",
-                                           target: self,
-                                           action: #selector(toggleAllowAnyShortcut(_:)))
-        anyShortcutCheckbox.state = store.config.allowAnyShortcut ? .on : .off
-        stack.addArrangedSubview(anyShortcutCheckbox)
-
-        let doubleClickCheckbox = NSButton(checkboxWithTitle: "Double-clicking a title bar maximizes or restores",
-                                           target: self,
-                                           action: #selector(toggleDoubleClickTitleBar(_:)))
-        doubleClickCheckbox.state = store.config.doubleClickTitleBar ? .on : .off
-        stack.addArrangedSubview(doubleClickCheckbox)
-
-        let loginCheckbox = NSButton(checkboxWithTitle: "Launch Ngotak at login",
-                                     target: self,
-                                     action: #selector(toggleLaunchAtLogin(_:)))
-        loginCheckbox.state = store.config.launchAtLogin ? .on : .off
-        stack.addArrangedSubview(loginCheckbox)
-
-        stack.addArrangedSubview(separator())
+        // Startup
+        addCard(makeCard([
+            toggleRow("Launch Ngotak at login", on: store.config.launchAtLogin,
+                      action: #selector(toggleLaunchAtLogin))
+        ]), to: stack)
 
         // Gaps
-        stack.addArrangedSubview(extrasHeader("Gaps"))
+        let gapField = NSTextField(string: String(format: "%.0f", store.config.gap))
+        gapField.target = self
+        gapField.action = #selector(gapChanged)
+        gapField.setAccessibilityLabel("Space between windows, points")
+        self.gapField = gapField
 
-        let uniformCheckbox = NSButton(checkboxWithTitle: "Use the same gap on all edges",
-                                       target: self,
-                                       action: #selector(toggleUniformGaps(_:)))
-        uniformCheckbox.state = store.config.useUniformGaps ? .on : .off
-        uniformGapCheckbox = uniformCheckbox
-        stack.addArrangedSubview(uniformCheckbox)
-
-        let gapRow = NSStackView()
-        gapRow.orientation = .horizontal
-        gapRow.spacing = 10
-        let gapLabel = NSTextField(labelWithString: "Space between windows:")
-        let field = NSTextField(string: String(format: "%.0f", store.config.gap))
-        field.alignment = .right
-        field.target = self
-        field.action = #selector(gapChanged)
-        field.widthAnchor.constraint(equalToConstant: 64).isActive = true
-        gapField = field
-        field.setAccessibilityLabel("Space between windows, points")
-        let unit = NSTextField(labelWithString: "pt")
-        unit.textColor = Theme.Color.textSecondary
-        gapRow.addArrangedSubview(gapLabel)
-        gapRow.addArrangedSubview(field)
-        gapRow.addArrangedSubview(unit)
-        stack.addArrangedSubview(gapRow)
-
-        let edgeHeader = NSTextField(labelWithString: "Per-edge gaps (pt):")
-        edgeHeader.textColor = Theme.Color.textSecondary
-        stack.addArrangedSubview(edgeHeader)
-
-        let edgeRow = NSStackView()
-        edgeRow.orientation = .horizontal
-        edgeRow.spacing = 8
+        var gapRows: [SettingsRow] = [
+            toggleRow("Use the same gap on all edges", on: store.config.useUniformGaps,
+                      action: #selector(toggleUniformGaps)),
+            makeRow("Space between windows", subtitle: nil,
+                    accessory: numberAccessory(gapField, width: 64))
+        ]
         for (title, key, value) in [("Left", "left", store.config.gapLeft),
                                     ("Right", "right", store.config.gapRight),
                                     ("Top", "top", store.config.gapTop),
                                     ("Bottom", "bottom", store.config.gapBottom)] {
-            let label = NSTextField(labelWithString: title)
-            label.textColor = Theme.Color.textSecondary
-            let edgeField = NSTextField(string: String(format: "%.0f", value))
-            edgeField.alignment = .right
-            edgeField.identifier = NSUserInterfaceItemIdentifier(key)
-            edgeField.target = self
-            edgeField.action = #selector(edgeGapChanged(_:))
-            edgeField.widthAnchor.constraint(equalToConstant: 52).isActive = true
-            edgeField.isEnabled = !store.config.useUniformGaps
-            edgeGapFields[key] = edgeField
-            edgeField.setAccessibilityLabel("\(title) gap, points")
-            edgeRow.addArrangedSubview(label)
-            edgeRow.addArrangedSubview(edgeField)
+            let field = NSTextField(string: String(format: "%.0f", value))
+            field.identifier = NSUserInterfaceItemIdentifier(key)
+            field.target = self
+            field.action = #selector(edgeGapChanged(_:))
+            field.isEnabled = !store.config.useUniformGaps
+            edgeGapFields[key] = field
+            field.setAccessibilityLabel("\(title) gap, points")
+            gapRows.append(makeRow("\(title) gap", subtitle: nil,
+                                   accessory: numberAccessory(field, width: 52)))
         }
-        stack.addArrangedSubview(edgeRow)
 
-        let notchRow = NSStackView()
-        notchRow.orientation = .horizontal
-        notchRow.spacing = 10
-        let notchLabel = NSTextField(labelWithString: "Extra gap below a notch:")
         let notch = NSTextField(string: String(format: "%.0f", store.config.gapNotch))
-        notch.alignment = .right
         notch.target = self
         notch.action = #selector(notchChanged)
-        notch.widthAnchor.constraint(equalToConstant: 64).isActive = true
-        notchField = notch
         notch.setAccessibilityLabel("Extra gap below a notch, points")
-        let notchUnit = NSTextField(labelWithString: "pt")
-        notchUnit.textColor = Theme.Color.textSecondary
-        notchRow.addArrangedSubview(notchLabel)
-        notchRow.addArrangedSubview(notch)
-        notchRow.addArrangedSubview(notchUnit)
-        stack.addArrangedSubview(notchRow)
-
-        let maximizeGapCheckbox = NSButton(checkboxWithTitle: "Apply gaps to maximized windows",
-                                           target: self,
-                                           action: #selector(toggleMaximizeGaps(_:)))
-        maximizeGapCheckbox.state = store.config.gapsApplyToMaximize ? .on : .off
-        stack.addArrangedSubview(maximizeGapCheckbox)
-
-        stack.addArrangedSubview(separator())
+        notchField = notch
+        gapRows.append(makeRow("Extra gap below a notch", subtitle: nil,
+                               accessory: numberAccessory(notch, width: 64)))
+        gapRows.append(toggleRow("Apply gaps to maximized windows",
+                                 on: store.config.gapsApplyToMaximize,
+                                 action: #selector(toggleMaximizeGaps)))
+        addCard(makeCard(gapRows), to: stack)
 
         // Ignored apps
-        stack.addArrangedSubview(extrasHeader("Ignored Apps"))
-
-        let ignoreHint = NSTextField(wrappingLabelWithString:
-            "Drag snapping is disabled for these apps. Add the app currently in front to exclude it.")
-        ignoreHint.textColor = Theme.Color.textSecondary
-        ignoreHint.preferredMaxLayoutWidth = 600
-        stack.addArrangedSubview(ignoreHint)
-
-        let ignoreRow = NSStackView()
-        ignoreRow.orientation = .horizontal
-        ignoreRow.spacing = 10
         let addIgnore = NSButton(title: "Ignore Frontmost App…",
                                  target: self, action: #selector(ignoreFrontmostApp))
         let clearIgnore = NSButton(title: "Clear List…",
                                    target: self, action: #selector(clearIgnoredApps))
-        ignoreRow.addArrangedSubview(addIgnore)
-        ignoreRow.addArrangedSubview(clearIgnore)
-        stack.addArrangedSubview(ignoreRow)
+        let ignoreButtons = NSStackView(views: [addIgnore, clearIgnore])
+        ignoreButtons.orientation = .horizontal
+        ignoreButtons.spacing = Theme.Spacing.s
+        addCard(makeCard([
+            makeRow("Excluded apps",
+                    subtitle: "Drag snapping is disabled for these apps.",
+                    accessory: ignoreButtons)
+        ]), to: stack)
 
         let ignoredLabel = NSTextField(labelWithString: "")
         ignoredLabel.font = Theme.Font.secondary
@@ -824,22 +770,21 @@ final class SettingsWindowController: NSWindowController, NSTableViewDataSource,
         stack.addArrangedSubview(ignoredLabel)
         refreshIgnoredAppsLabel()
 
-        stack.addArrangedSubview(separator())
-
-        stack.addArrangedSubview(extrasHeader("Configuration"))
-
-        let configRow = NSStackView()
-        configRow.orientation = .horizontal
-        configRow.spacing = 10
+        // Configuration
         let export = NSButton(title: "Export…", target: self, action: #selector(exportConfig))
         let importButton = NSButton(title: "Import…", target: self, action: #selector(importConfig))
-        configRow.addArrangedSubview(export)
-        configRow.addArrangedSubview(importButton)
-        stack.addArrangedSubview(configRow)
+        let configButtons = NSStackView(views: [export, importButton])
+        configButtons.orientation = .horizontal
+        configButtons.spacing = Theme.Spacing.s
+        addCard(makeCard([
+            makeRow("Settings file",
+                    subtitle: "Move shortcuts and window behavior to another Mac.",
+                    accessory: configButtons)
+        ]), to: stack)
 
         let spacer = NSView()
         spacer.translatesAutoresizingMaskIntoConstraints = false
-        spacer.heightAnchor.constraint(equalToConstant: 8).isActive = true
+        spacer.heightAnchor.constraint(equalToConstant: Theme.Spacing.s).isActive = true
         stack.addArrangedSubview(spacer)
 
         let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.3"
@@ -849,6 +794,28 @@ final class SettingsWindowController: NSWindowController, NSTableViewDataSource,
         stack.addArrangedSubview(footer)
 
         return container
+    }
+
+    private func toggleRow(_ title: String, subtitle: String? = nil,
+                           on: Bool, action: Selector, toolTip: String? = nil) -> SettingsRow {
+        makeRow(title, subtitle: subtitle,
+                accessory: makeSwitch(on: on, action: action, label: title, toolTip: toolTip))
+    }
+
+    private func numberAccessory(_ field: NSTextField, width: CGFloat) -> NSStackView {
+        unitAccessory(field, unit: "pt", width: width)
+    }
+
+    private func unitAccessory(_ field: NSTextField, unit: String, width: CGFloat) -> NSStackView {
+        field.alignment = .right
+        field.widthAnchor.constraint(equalToConstant: width).isActive = true
+        let unitLabel = NSTextField(labelWithString: unit)
+        unitLabel.font = Theme.Font.secondary
+        unitLabel.textColor = Theme.Color.textSecondary
+        let accessory = NSStackView(views: [field, unitLabel])
+        accessory.orientation = .horizontal
+        accessory.spacing = Theme.Spacing.xs
+        return accessory
     }
 
     private func separator() -> NSBox {
@@ -879,13 +846,6 @@ final class SettingsWindowController: NSWindowController, NSTableViewDataSource,
         return hint
     }
 
-    private func extrasCheckbox(_ title: String, on: Bool,
-                                _ action: Selector) -> NSButton {
-        let checkbox = NSButton(checkboxWithTitle: title, target: self, action: action)
-        checkbox.state = on ? .on : .off
-        return checkbox
-    }
-
     // MARK: Workspace Profiles
 
     private func makeScrollingStack() -> (container: NSView, stack: NSStackView) {
@@ -910,7 +870,7 @@ final class SettingsWindowController: NSWindowController, NSTableViewDataSource,
         NSLayoutConstraint.activate([
             document.widthAnchor.constraint(equalTo: scrollView.contentView.widthAnchor),
             stack.leadingAnchor.constraint(equalTo: document.leadingAnchor, constant: Theme.Spacing.xxl),
-            stack.trailingAnchor.constraint(lessThanOrEqualTo: document.trailingAnchor, constant: -Theme.Spacing.xxl),
+            stack.trailingAnchor.constraint(equalTo: document.trailingAnchor, constant: -Theme.Spacing.xxl),
             stack.topAnchor.constraint(equalTo: document.topAnchor, constant: Theme.Spacing.xl),
             stack.bottomAnchor.constraint(equalTo: document.bottomAnchor, constant: -Theme.Spacing.xxl),
             scrollView.leadingAnchor.constraint(equalTo: container.leadingAnchor),
@@ -923,22 +883,18 @@ final class SettingsWindowController: NSWindowController, NSTableViewDataSource,
 
     private func buildWorkspacePane() -> NSView {
         let (container, stack) = makeScrollingStack()
-        stack.addArrangedSubview(extrasHeader("Workspace Profiles"))
-        stack.addArrangedSubview(extrasHint(
-            "Save the current arrangement of accessible windows and restore it later. Geometry is stored relative to each display, so profiles survive resolution changes. Applying a profile never launches apps unless you enable it below."))
 
-        let selectionRow = NSStackView()
-        selectionRow.orientation = .horizontal
-        selectionRow.spacing = 10
         let popup = NSPopUpButton()
         popup.target = self
         popup.action = #selector(workspaceSelectionChanged)
-        popup.widthAnchor.constraint(equalToConstant: 280).isActive = true
+        popup.widthAnchor.constraint(equalToConstant: 240).isActive = true
         workspacePopup = popup
         popup.setAccessibilityLabel("Workspace profile")
-        selectionRow.addArrangedSubview(NSTextField(labelWithString: "Profile:"))
-        selectionRow.addArrangedSubview(popup)
-        stack.addArrangedSubview(selectionRow)
+        addCard(makeCard([
+            makeRow("Profile",
+                    subtitle: "Saved arrangements are stored per display, so they survive resolution changes.",
+                    accessory: popup)
+        ]), to: stack)
 
         let summary = NSTextField(labelWithString: "")
         summary.textColor = Theme.Color.textSecondary
@@ -947,54 +903,61 @@ final class SettingsWindowController: NSWindowController, NSTableViewDataSource,
         workspaceSummary = summary
         stack.addArrangedSubview(summary)
 
-        let saveRow = NSStackView()
-        saveRow.orientation = .horizontal
-        saveRow.spacing = 8
         let save = NSButton(title: "Save Current Workspace…",
                             target: self, action: #selector(saveWorkspaceProfile))
         save.toolTip = "Capture the position and size of every accessible window."
-        saveRow.addArrangedSubview(save)
+
         let apply = NSButton(title: "Apply", target: self, action: #selector(applyWorkspaceProfile))
         apply.toolTip = "Move the matched windows to their saved positions."
-        saveRow.addArrangedSubview(apply)
         workspaceButtons.append(apply)
-        stack.addArrangedSubview(saveRow)
 
-        let editRow = NSStackView()
-        editRow.orientation = .horizontal
-        editRow.spacing = 8
-        for (title, action, tip) in [
-            ("Rename…", #selector(renameWorkspaceProfile), "Change the profile name."),
-            ("Duplicate", #selector(duplicateWorkspaceProfile), "Create an editable copy."),
-            ("Delete", #selector(deleteWorkspaceProfile), "Remove this profile.")
-        ] {
-            let button = NSButton(title: title, target: self, action: action)
-            button.toolTip = tip
-            editRow.addArrangedSubview(button)
-            workspaceButtons.append(button)
-        }
-        stack.addArrangedSubview(editRow)
+        let rename = NSButton(title: "Rename…", target: self, action: #selector(renameWorkspaceProfile))
+        rename.toolTip = "Change the profile name."
+        let duplicate = NSButton(title: "Duplicate", target: self, action: #selector(duplicateWorkspaceProfile))
+        duplicate.toolTip = "Create an editable copy."
+        let delete = NSButton(title: "Delete", target: self, action: #selector(deleteWorkspaceProfile))
+        delete.toolTip = "Remove this profile."
+        workspaceButtons.append(contentsOf: [rename, duplicate, delete])
+        let manageButtons = NSStackView(views: [rename, duplicate, delete])
+        manageButtons.orientation = .horizontal
+        manageButtons.spacing = Theme.Spacing.s
 
-        let importRow = NSStackView()
-        importRow.orientation = .horizontal
-        importRow.spacing = 8
         let importButton = NSButton(title: "Import…", target: self, action: #selector(importWorkspaceProfiles))
         importButton.toolTip = "Import a workspaces.json file exported by Ngotak."
         let exportButton = NSButton(title: "Export…", target: self, action: #selector(exportWorkspaceProfiles))
         exportButton.toolTip = "Export all workspace profiles as a JSON file."
-        importRow.addArrangedSubview(importButton)
-        importRow.addArrangedSubview(exportButton)
-        stack.addArrangedSubview(importRow)
+        let transferButtons = NSStackView(views: [importButton, exportButton])
+        transferButtons.orientation = .horizontal
+        transferButtons.spacing = Theme.Spacing.s
 
-        let launch = NSButton(checkboxWithTitle: "Launch missing applications when applying a profile",
-                              target: self, action: #selector(toggleWorkspaceLaunchApps))
-        launch.toolTip = "Off by default. When on, Ngotak asks macOS to open apps named in the profile; windows appear as the apps finish launching."
+        addCard(makeCard([
+            makeRow("Save current workspace",
+                    subtitle: "Capture the position and size of every accessible window.",
+                    accessory: save),
+            makeRow("Apply profile",
+                    subtitle: "Move matched windows to their saved positions. Missing apps are reported first.",
+                    accessory: apply),
+            makeRow("Manage profile", subtitle: nil, accessory: manageButtons),
+            makeRow("Transfer", subtitle: nil, accessory: transferButtons)
+        ]), to: stack)
+
+        let launch = NSSwitch()
+        launch.state = WorkspaceManager.shared.launchMissingApps ? .on : .off
+        launch.target = self
+        launch.action = #selector(toggleWorkspaceLaunchApps(_:))
+        launch.toolTip = "Off by default. When on, Ngotak asks macOS to open apps named in the profile."
+        launch.setAccessibilityLabel("Launch missing applications when applying a profile")
         workspaceLaunchCheckbox = launch
-        stack.addArrangedSubview(launch)
+        addCard(makeCard([
+            makeRow("Launch missing applications",
+                    subtitle: "When applying a profile, open apps that are not running. Windows appear as they finish launching.",
+                    accessory: launch)
+        ]), to: stack)
 
         let empty = NSTextField(wrappingLabelWithString:
             "No profiles yet. Save the current workspace to create one; the starter profiles appear on first launch.")
         empty.textColor = Theme.Color.textSecondary
+        empty.font = Theme.Font.secondary
         empty.preferredMaxLayoutWidth = 600
         workspaceEmptyLabel = empty
         stack.addArrangedSubview(empty)
@@ -1007,117 +970,89 @@ final class SettingsWindowController: NSWindowController, NSTableViewDataSource,
 
     private func buildMagneticSnapPane() -> NSView {
         let (container, stack) = makeScrollingStack()
-        stack.addArrangedSubview(extrasHeader("Magnetic Snap"))
-        stack.addArrangedSubview(extrasHint(
-            "While dragging a window with no modifier, pull it towards display edges, screen centers and other windows. The preview shows the target; the window snaps when you release. This is separate from custom snap areas and ⌃⌥ edge snapping."))
 
-        let enable = NSButton(checkboxWithTitle: "Enable Magnetic Snap",
-                              target: self, action: #selector(toggleMagneticSnap))
+        let enable = NSSwitch()
         enable.state = store.config.magneticSnap.enabled ? .on : .off
+        enable.target = self
+        enable.action = #selector(toggleMagneticSnap(_:))
         enable.toolTip = "Disable this to leave existing drag snapping untouched."
+        enable.setAccessibilityLabel("Enable Magnetic Snap")
         magneticEnableCheckbox = enable
-        stack.addArrangedSubview(enable)
+        addCard(makeCard([
+            makeRow("Enable Magnetic Snap",
+                    subtitle: "Pull windows toward display edges, screen centers, and other windows while dragging without a modifier. The preview shows the target; the window moves once on release.",
+                    accessory: enable)
+        ]), to: stack)
 
-        let edgeRow = NSStackView()
-        edgeRow.orientation = .horizontal
-        edgeRow.spacing = 10
-        let edgeLabel = NSTextField(labelWithString: "Display edge distance:")
         let edge = NSTextField(string: String(format: "%.0f", store.config.magneticSnap.displayEdgeDistance))
-        edge.alignment = .right
         edge.target = self
         edge.action = #selector(magneticEdgeDistanceChanged)
-        edge.widthAnchor.constraint(equalToConstant: 64).isActive = true
         edge.toolTip = "How close a window edge must be to a display edge, in points."
-        magneticEdgeField = edge
         edge.setAccessibilityLabel("Display edge distance, points")
-        let edgeUnit = NSTextField(labelWithString: "pt")
-        edgeUnit.textColor = Theme.Color.textSecondary
-        edgeRow.addArrangedSubview(edgeLabel)
-        edgeRow.addArrangedSubview(edge)
-        edgeRow.addArrangedSubview(edgeUnit)
-        stack.addArrangedSubview(edgeRow)
+        magneticEdgeField = edge
 
-        let windowRow = NSStackView()
-        windowRow.orientation = .horizontal
-        windowRow.spacing = 10
-        let windowLabel = NSTextField(labelWithString: "Window-to-window distance:")
         let window = NSTextField(string: String(format: "%.0f", store.config.magneticSnap.windowDistance))
-        window.alignment = .right
         window.target = self
         window.action = #selector(magneticWindowDistanceChanged)
-        window.widthAnchor.constraint(equalToConstant: 64).isActive = true
         window.toolTip = "How close another window's edge or center must be, in points."
-        magneticWindowField = window
         window.setAccessibilityLabel("Window-to-window distance, points")
-        let windowUnit = NSTextField(labelWithString: "pt")
-        windowUnit.textColor = Theme.Color.textSecondary
-        windowRow.addArrangedSubview(windowLabel)
-        windowRow.addArrangedSubview(window)
-        windowRow.addArrangedSubview(windowUnit)
-        stack.addArrangedSubview(windowRow)
+        magneticWindowField = window
 
-        let strengthRow = NSStackView()
-        strengthRow.orientation = .horizontal
-        strengthRow.spacing = 10
-        let strengthLabel = NSTextField(labelWithString: "Snap strength:")
-        strengthLabel.textColor = Theme.Color.textSecondary
         let strength = NSSlider(value: store.config.magneticSnap.strength,
                                 minValue: 0, maxValue: 1,
                                 target: self, action: #selector(magneticStrengthChanged(_:)))
-        strength.widthAnchor.constraint(equalToConstant: 180).isActive = true
+        strength.widthAnchor.constraint(equalToConstant: 140).isActive = true
         strength.toolTip = "Scales the enter distance: 0 uses half the configured distance, 1 uses all of it."
-        magneticStrengthSlider = strength
         strength.setAccessibilityLabel("Snap strength, percent")
+        magneticStrengthSlider = strength
         let strengthValue = NSTextField(labelWithString:
             String(format: "%.0f%%", store.config.magneticSnap.strength * 100))
+        strengthValue.font = Theme.Font.secondary
         strengthValue.textColor = Theme.Color.textSecondary
+        strengthValue.alignment = .right
+        strengthValue.widthAnchor.constraint(equalToConstant: 40).isActive = true
         magneticStrengthLabel = strengthValue
-        strengthRow.addArrangedSubview(strengthLabel)
-        strengthRow.addArrangedSubview(strength)
-        strengthRow.addArrangedSubview(strengthValue)
-        stack.addArrangedSubview(strengthRow)
+        let strengthAccessory = NSStackView(views: [strength, strengthValue])
+        strengthAccessory.orientation = .horizontal
+        strengthAccessory.spacing = Theme.Spacing.s
 
-        let animate = NSButton(checkboxWithTitle: "Animate the snap",
-                               target: self, action: #selector(toggleMagneticAnimate))
-        animate.state = store.config.magneticSnap.animate ? .on : .off
-        animate.toolTip = "Uses the global move animation duration."
-        magneticAnimateCheckbox = animate
-        stack.addArrangedSubview(animate)
+        addCard(makeCard([
+            makeRow("Display edge distance", subtitle: nil,
+                    accessory: numberAccessory(edge, width: 64)),
+            makeRow("Window-to-window distance", subtitle: nil,
+                    accessory: numberAccessory(window, width: 64)),
+            makeRow("Snap strength", subtitle: "Scales how close a window must be before it is pulled.",
+                    accessory: strengthAccessory),
+            toggleRow("Animate the snap", subtitle: "Uses the global move animation duration.",
+                      on: store.config.magneticSnap.animate,
+                      action: #selector(toggleMagneticAnimate(_:)),
+                      toolTip: "Uses the global move animation duration."),
+            toggleRow("Show the snap preview", subtitle: "Hide the preview if you only want the final snap.",
+                      on: store.config.magneticSnap.showIndicator,
+                      action: #selector(toggleMagneticIndicator(_:)),
+                      toolTip: "Hide the preview if you only want the final snap."),
+            toggleRow("Include screen and window centers",
+                      on: store.config.magneticSnap.includeCenters,
+                      action: #selector(toggleMagneticCenters(_:))),
+            toggleRow("Ignore windows that cannot be resized",
+                      subtitle: "Dialogs and panels often report a fixed size; ignoring them avoids noisy guides.",
+                      on: store.config.magneticSnap.excludeFixedSizeWindows,
+                      action: #selector(toggleMagneticFixedSize(_:)),
+                      toolTip: "Dialogs and panels often report a fixed size; ignoring them avoids noisy guides.")
+        ]), to: stack)
 
-        let indicator = NSButton(checkboxWithTitle: "Show the snap preview",
-                                 target: self, action: #selector(toggleMagneticIndicator))
-        indicator.state = store.config.magneticSnap.showIndicator ? .on : .off
-        indicator.toolTip = "Hide the preview if you only want the final snap."
-        magneticShowIndicatorCheckbox = indicator
-        stack.addArrangedSubview(indicator)
-
-        let centers = NSButton(checkboxWithTitle: "Include screen and window centers",
-                               target: self, action: #selector(toggleMagneticCenters))
-        centers.state = store.config.magneticSnap.includeCenters ? .on : .off
-        magneticCentersCheckbox = centers
-        stack.addArrangedSubview(centers)
-
-        let fixed = NSButton(checkboxWithTitle: "Ignore windows that cannot be resized",
-                             target: self, action: #selector(toggleMagneticFixedSize))
-        fixed.state = store.config.magneticSnap.excludeFixedSizeWindows ? .on : .off
-        fixed.toolTip = "Dialogs and panels often report a fixed size; ignoring them avoids noisy guides."
-        magneticFixedCheckbox = fixed
-        stack.addArrangedSubview(fixed)
-
-        stack.addArrangedSubview(separator())
-        stack.addArrangedSubview(extrasHeader("Excluded Applications"))
-        stack.addArrangedSubview(extrasHint(
-            "Magnetic Snap ignores these apps. Existing keyboard shortcuts and custom snap areas still work for them."))
-        let excludeRow = NSStackView()
-        excludeRow.orientation = .horizontal
-        excludeRow.spacing = 8
         let addExclude = NSButton(title: "Exclude Frontmost App…",
                                   target: self, action: #selector(excludeFrontmostFromMagnetic))
         let clearExclude = NSButton(title: "Clear Excluded Apps",
                                     target: self, action: #selector(clearMagneticExclusions))
-        excludeRow.addArrangedSubview(addExclude)
-        excludeRow.addArrangedSubview(clearExclude)
-        stack.addArrangedSubview(excludeRow)
+        let excludeButtons = NSStackView(views: [addExclude, clearExclude])
+        excludeButtons.orientation = .horizontal
+        excludeButtons.spacing = Theme.Spacing.s
+        addCard(makeCard([
+            makeRow("Excluded apps",
+                    subtitle: "Magnetic Snap ignores these apps. Existing shortcuts and custom snap areas still work for them.",
+                    accessory: excludeButtons)
+        ]), to: stack)
 
         let excluded = NSTextField(labelWithString: "")
         excluded.textColor = Theme.Color.textSecondary
@@ -1135,103 +1070,100 @@ final class SettingsWindowController: NSWindowController, NSTableViewDataSource,
 
     private func buildIntelligencePane() -> NSView {
         let (container, stack) = makeScrollingStack()
-        stack.addArrangedSubview(extrasHeader("Ngotak Intelligence"))
-        stack.addArrangedSubview(extrasHint(
-            "Local, rule-based workspace suggestions. Nothing leaves this Mac and Ngotak never moves windows without an explicit Apply. Context detection only records bundle identifiers and app activation events."))
 
-        let enable = NSButton(checkboxWithTitle: "Enable Intelligence",
-                              target: self, action: #selector(toggleIntelligence))
+        let enable = NSSwitch()
         enable.state = store.config.intelligence.enabled ? .on : .off
+        enable.target = self
+        enable.action = #selector(toggleIntelligence(_:))
+        enable.setAccessibilityLabel("Enable Intelligence")
         intelligenceToggle = enable
-        stack.addArrangedSubview(enable)
 
-        let automatic = NSButton(checkboxWithTitle: "Show automatic layout suggestions",
-                                 target: self, action: #selector(toggleIntelligenceAutomatic))
+        let automatic = NSSwitch()
         automatic.state = store.config.intelligence.automaticSuggestions ? .on : .off
+        automatic.target = self
+        automatic.action = #selector(toggleIntelligenceAutomatic(_:))
         automatic.toolTip = "Suggestions are still recommendation-only; Apply always requires a click."
+        automatic.setAccessibilityLabel("Show automatic layout suggestions")
         intelligenceAutomaticToggle = automatic
-        stack.addArrangedSubview(automatic)
 
-        let context = NSButton(checkboxWithTitle: "Detect application context",
-                               target: self, action: #selector(toggleIntelligenceContext))
+        let context = NSSwitch()
         context.state = store.config.intelligence.contextDetectionEnabled ? .on : .off
+        context.target = self
+        context.action = #selector(toggleIntelligenceContext(_:))
         context.toolTip = "Uses NSWorkspace activation notifications. No screenshots, keystrokes or document contents are read."
+        context.setAccessibilityLabel("Detect application context")
         intelligenceContextToggle = context
-        stack.addArrangedSubview(context)
+
+        addCard(makeCard([
+            makeRow("Enable Intelligence",
+                    subtitle: "Local, rule-based workspace suggestions. Nothing leaves this Mac, and Ngotak never moves windows without an explicit Apply.",
+                    accessory: enable),
+            makeRow("Show automatic layout suggestions",
+                    subtitle: "Suggestions stay recommendation-only; Apply always requires a click.",
+                    accessory: automatic),
+            makeRow("Detect application context",
+                    subtitle: "Uses app activation events only. No screenshots, keystrokes, or document contents are read.",
+                    accessory: context)
+        ]), to: stack)
 
         let contextLabel = NSTextField(labelWithString: "")
         contextLabel.textColor = Theme.Color.textSecondary
         contextLabel.font = Theme.Font.secondary
+        contextLabel.preferredMaxLayoutWidth = 600
         intelligenceContextLabel = contextLabel
         stack.addArrangedSubview(contextLabel)
 
-        let cooldownRow = NSStackView()
-        cooldownRow.orientation = .horizontal
-        cooldownRow.spacing = 10
-        let cooldownLabel = NSTextField(labelWithString: "Automatic suggestion cooldown:")
         let cooldown = NSTextField(string: String(format: "%.0f", store.config.intelligence.cooldown))
-        cooldown.alignment = .right
         cooldown.target = self
         cooldown.action = #selector(intelligenceCooldownChanged)
-        cooldown.widthAnchor.constraint(equalToConstant: 80).isActive = true
-        intelligenceCooldownField = cooldown
         cooldown.setAccessibilityLabel("Automatic suggestion cooldown, seconds")
-        let cooldownUnit = NSTextField(labelWithString: "seconds")
-        cooldownUnit.textColor = Theme.Color.textSecondary
-        cooldownRow.addArrangedSubview(cooldownLabel)
-        cooldownRow.addArrangedSubview(cooldown)
-        cooldownRow.addArrangedSubview(cooldownUnit)
-        stack.addArrangedSubview(cooldownRow)
+        intelligenceCooldownField = cooldown
 
-        let confidenceRow = NSStackView()
-        confidenceRow.orientation = .horizontal
-        confidenceRow.spacing = 10
-        let confidenceLabel = NSTextField(labelWithString: "Minimum confidence:")
         let confidence = NSTextField(string: String(format: "%.0f", store.config.intelligence.minimumConfidence * 100))
-        confidence.alignment = .right
         confidence.target = self
         confidence.action = #selector(intelligenceMinimumConfidenceChanged)
-        confidence.widthAnchor.constraint(equalToConstant: 60).isActive = true
-        intelligenceMinimumConfidenceField = confidence
         confidence.setAccessibilityLabel("Minimum suggestion confidence, percent")
-        let confidenceUnit = NSTextField(labelWithString: "%")
-        confidenceUnit.textColor = Theme.Color.textSecondary
-        confidenceRow.addArrangedSubview(confidenceLabel)
-        confidenceRow.addArrangedSubview(confidence)
-        confidenceRow.addArrangedSubview(confidenceUnit)
-        stack.addArrangedSubview(confidenceRow)
+        intelligenceMinimumConfidenceField = confidence
 
-        let actionRow = NSStackView()
-        actionRow.orientation = .horizontal
-        actionRow.spacing = 8
+        addCard(makeCard([
+            makeRow("Automatic suggestion cooldown", subtitle: nil,
+                    accessory: unitAccessory(cooldown, unit: "seconds", width: 80)),
+            makeRow("Minimum confidence", subtitle: nil,
+                    accessory: unitAccessory(confidence, unit: "%", width: 60))
+        ]), to: stack)
+
         let suggest = NSButton(title: "Suggest Now", target: self, action: #selector(suggestNow))
         suggest.toolTip = "Evaluate the current context immediately, ignoring the cooldown."
-        let clear = NSButton(title: "Clear Suggestion History",
-                             target: self, action: #selector(clearIntelligenceHistory))
-        actionRow.addArrangedSubview(suggest)
-        actionRow.addArrangedSubview(clear)
-        stack.addArrangedSubview(actionRow)
-
         let refreshContext = NSButton(title: "Refresh Context", target: self, action: #selector(refreshIntelligence))
-        refreshContext.bezelStyle = .rounded
-        stack.addArrangedSubview(refreshContext)
+        let clear = NSButton(title: "Clear History…", target: self, action: #selector(clearIntelligenceHistory))
+        addCard(makeCard([
+            makeRow("Suggest now",
+                    subtitle: "Evaluate the current context immediately, ignoring the cooldown.",
+                    accessory: suggest),
+            makeRow("Refresh context",
+                    subtitle: "Re-read running apps and the current display layout.",
+                    accessory: refreshContext),
+            makeRow("Suggestion history",
+                    subtitle: "Remove the local record of past suggestions.",
+                    accessory: clear)
+        ]), to: stack)
 
-        stack.addArrangedSubview(separator())
-        stack.addArrangedSubview(extrasHeader("Rules"))
+        stack.addArrangedSubview(GroupLabel("Rules"))
         stack.addArrangedSubview(extrasHint(
             "Rules are stored in config.json. Each rule lists app groups (at least one app per group), a priority and target fractions; user-defined rules use the same format."))
         let rulesStack = NSStackView()
         rulesStack.orientation = .vertical
-        rulesStack.spacing = 6
+        rulesStack.alignment = .leading
+        rulesStack.spacing = Theme.Spacing.s
         intelligenceRulesStack = rulesStack
-        stack.addArrangedSubview(rulesStack)
+        addCard(makeCard(containing: rulesStack), to: stack)
         refreshIntelligenceRules()
 
-        stack.addArrangedSubview(separator())
-        stack.addArrangedSubview(extrasHeader("Suggestion History"))
+        stack.addArrangedSubview(GroupLabel("Suggestion History"))
         let historyStack = NSStackView()
         historyStack.orientation = .vertical
-        historyStack.spacing = 4
+        historyStack.alignment = .leading
+        historyStack.spacing = Theme.Spacing.xs
         intelligenceHistoryStack = historyStack
         stack.addArrangedSubview(historyStack)
 
@@ -1243,18 +1175,12 @@ final class SettingsWindowController: NSWindowController, NSTableViewDataSource,
         let (container, stack) = makeScrollingStack()
 
         // Reticle
-        stack.addArrangedSubview(extrasHeader("Reticle"))
-        stack.addArrangedSubview(extrasHint(
-            "While dragging a window, show a full-screen grid of snappable zones. Drop the window on a zone to snap it."))
-        stack.addArrangedSubview(extrasCheckbox("Show reticle grid while dragging",
-                                               on: store.config.reticleEnabled,
-                                               #selector(toggleReticleEnabled)))
+        let reticleSwitch = NSSwitch()
+        reticleSwitch.state = store.config.reticleEnabled ? .on : .off
+        reticleSwitch.target = self
+        reticleSwitch.action = #selector(toggleReticleEnabled(_:))
+        reticleSwitch.setAccessibilityLabel("Show reticle grid while dragging")
 
-        let gridRow = NSStackView()
-        gridRow.orientation = .horizontal
-        gridRow.spacing = 10
-        let gridLabel = NSTextField(labelWithString: "Grid:")
-        gridLabel.textColor = Theme.Color.textSecondary
         let gridPopup = NSPopUpButton(frame: .zero, pullsDown: false)
         for mode in ReticleGrid.allCases {
             gridPopup.addItem(withTitle: mode.title)
@@ -1265,43 +1191,48 @@ final class SettingsWindowController: NSWindowController, NSTableViewDataSource,
         gridPopup.target = self
         gridPopup.action = #selector(reticleGridChanged(_:))
         gridPopup.setAccessibilityLabel("Reticle grid")
-        gridRow.addArrangedSubview(gridLabel)
-        gridRow.addArrangedSubview(gridPopup)
-        stack.addArrangedSubview(gridRow)
+        gridPopup.widthAnchor.constraint(equalToConstant: 180).isActive = true
 
-        let reticleModifier = extrasCheckbox("Reticle requires the drag modifier (⌃⌥) to be held",
-                                             on: store.config.reticleRequiresModifier,
-                                             #selector(toggleReticleModifier))
-        stack.addArrangedSubview(reticleModifier)
+        let reticleModifier = NSSwitch()
+        reticleModifier.state = store.config.reticleRequiresModifier ? .on : .off
+        reticleModifier.target = self
+        reticleModifier.action = #selector(toggleReticleModifier(_:))
+        reticleModifier.setAccessibilityLabel("Require the drag modifier for the reticle")
 
-        let opacityRow = NSStackView()
-        opacityRow.orientation = .horizontal
-        opacityRow.spacing = 10
-        let opacityLabel = NSTextField(labelWithString: "Overlay opacity:")
-        opacityLabel.textColor = Theme.Color.textSecondary
         let opacitySlider = NSSlider(value: store.config.reticleOpacity, minValue: 0.05, maxValue: 1.0,
                                      target: self, action: #selector(reticleOpacityChanged(_:)))
-        opacitySlider.widthAnchor.constraint(equalToConstant: 180).isActive = true
+        opacitySlider.widthAnchor.constraint(equalToConstant: 140).isActive = true
         opacitySlider.setAccessibilityLabel("Overlay opacity, percent")
-        opacityRow.addArrangedSubview(opacityLabel)
-        opacityRow.addArrangedSubview(opacitySlider)
-        stack.addArrangedSubview(opacityRow)
-        reticleDependentControls = [gridPopup, reticleModifier, opacitySlider]
+        let opacityValue = NSTextField(labelWithString: Self.percentString(store.config.reticleOpacity))
+        opacityValue.font = Theme.Font.secondary
+        opacityValue.textColor = Theme.Color.textSecondary
+        opacityValue.alignment = .right
+        opacityValue.widthAnchor.constraint(equalToConstant: 40).isActive = true
+        reticleOpacityLabel = opacityValue
+        let opacityAccessory = NSStackView(views: [opacitySlider, opacityValue])
+        opacityAccessory.orientation = .horizontal
+        opacityAccessory.spacing = Theme.Spacing.s
 
-        stack.addArrangedSubview(separator())
+        let reticleRows = [
+            makeRow("Show reticle grid while dragging",
+                    subtitle: "A full-screen grid of snappable zones. Drop a window on a zone to snap it.",
+                    accessory: reticleSwitch),
+            makeRow("Grid", subtitle: nil, accessory: gridPopup),
+            makeRow("Require the drag modifier",
+                    subtitle: "Only show the grid while ⌃⌥ is held.",
+                    accessory: reticleModifier),
+            makeRow("Overlay opacity", subtitle: nil, accessory: opacityAccessory)
+        ]
+        addCard(makeCard(reticleRows), to: stack)
+        reticleDependentControls = [gridPopup, reticleModifier, opacitySlider, opacityValue]
 
         // Menu bar icon
-        stack.addArrangedSubview(extrasHeader("Menu Bar Icon"))
-        stack.addArrangedSubview(extrasHint(
-            "Choose how the menu bar icon looks. If hidden, Ngotak is still running — relaunch it from Finder (or open Settings from System Settings) to bring the window back."))
-        stack.addArrangedSubview(extrasCheckbox("Hide the menu bar icon",
-                                               on: store.config.hideMenuBarIcon,
-                                               #selector(toggleHideMenuBarIcon)))
-        let styleRow = NSStackView()
-        styleRow.orientation = .horizontal
-        styleRow.spacing = 10
-        let styleLabel = NSTextField(labelWithString: "Style:")
-        styleLabel.textColor = Theme.Color.textSecondary
+        let hideSwitch = NSSwitch()
+        hideSwitch.state = store.config.hideMenuBarIcon ? .on : .off
+        hideSwitch.target = self
+        hideSwitch.action = #selector(toggleHideMenuBarIcon(_:))
+        hideSwitch.setAccessibilityLabel("Hide the menu bar icon")
+
         let stylePopup = NSPopUpButton(frame: .zero, pullsDown: false)
         for style in MenuBarIconStyle.allCases {
             stylePopup.addItem(withTitle: style.title)
@@ -1312,183 +1243,174 @@ final class SettingsWindowController: NSWindowController, NSTableViewDataSource,
         stylePopup.target = self
         stylePopup.action = #selector(menuBarIconStyleChanged(_:))
         stylePopup.setAccessibilityLabel("Menu bar icon style")
-        styleRow.addArrangedSubview(styleLabel)
-        styleRow.addArrangedSubview(stylePopup)
+        stylePopup.widthAnchor.constraint(equalToConstant: 180).isActive = true
+
         let sizeSlider = NSSlider(value: store.config.menuBarIconSize, minValue: 10, maxValue: 28,
                                   target: self, action: #selector(menuBarIconSizeChanged(_:)))
         sizeSlider.widthAnchor.constraint(equalToConstant: 140).isActive = true
         sizeSlider.setAccessibilityLabel("Menu bar icon size, points")
         iconSizeLabel = NSTextField(labelWithString: String(format: "%.0f pt", store.config.menuBarIconSize))
+        iconSizeLabel?.font = Theme.Font.secondary
         iconSizeLabel?.textColor = Theme.Color.textSecondary
-        styleRow.addArrangedSubview(iconSizeLabel!)
-        styleRow.addArrangedSubview(sizeSlider)
-        stack.addArrangedSubview(styleRow)
+        iconSizeLabel?.alignment = .right
+        iconSizeLabel?.widthAnchor.constraint(equalToConstant: 40).isActive = true
+        let sizeAccessory = NSStackView(views: [sizeSlider, iconSizeLabel!])
+        sizeAccessory.orientation = .horizontal
+        sizeAccessory.spacing = Theme.Spacing.s
+
+        let menuBarRows = [
+            makeRow("Hide the menu bar icon",
+                    subtitle: "Ngotak keeps running. Open Ngotak again from Finder to return to Settings.",
+                    accessory: hideSwitch),
+            makeRow("Style", subtitle: nil, accessory: stylePopup),
+            makeRow("Size", subtitle: nil, accessory: sizeAccessory)
+        ]
+        addCard(makeCard(menuBarRows), to: stack)
         menuBarDependentControls = [stylePopup, sizeSlider, iconSizeLabel!]
 
         return container
     }
 
+    /// Builds a card-backed settings row with a trailing control.
+    private func makeRow(_ title: String, subtitle: String?, accessory: NSView) -> SettingsRow {
+        let row = SettingsRow(title: title, subtitle: subtitle)
+        row.setAccessory(accessory)
+        return row
+    }
+
+    /// Stacks rows edge to edge inside a rounded card.
+    private func makeCard(_ rows: [SettingsRow]) -> SettingsCard {
+        rows.last?.setSeparatorHidden(true)
+        let card = SettingsCard()
+        let rowStack = NSStackView(views: rows)
+        rowStack.orientation = .vertical
+        rowStack.alignment = .leading
+        rowStack.spacing = 0
+        rowStack.translatesAutoresizingMaskIntoConstraints = false
+        card.addSubview(rowStack)
+        NSLayoutConstraint.activate([
+            rowStack.leadingAnchor.constraint(equalTo: card.leadingAnchor),
+            rowStack.trailingAnchor.constraint(equalTo: card.trailingAnchor),
+            rowStack.topAnchor.constraint(equalTo: card.topAnchor),
+            rowStack.bottomAnchor.constraint(equalTo: card.bottomAnchor)
+        ])
+        for row in rows {
+            row.widthAnchor.constraint(equalTo: rowStack.widthAnchor).isActive = true
+        }
+        return card
+    }
+
+    private func addCard(_ card: SettingsCard, to stack: NSStackView) {
+        stack.addArrangedSubview(card)
+        card.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+        stack.setCustomSpacing(Theme.Spacing.xxl, after: card)
+    }
+
+    /// Wraps arbitrary content in the card surface with uniform padding.
+    private func makeCard(containing content: NSView,
+                          inset: CGFloat = Theme.Spacing.rowInset) -> SettingsCard {
+        let card = SettingsCard()
+        content.translatesAutoresizingMaskIntoConstraints = false
+        card.addSubview(content)
+        NSLayoutConstraint.activate([
+            content.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: inset),
+            content.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -inset),
+            content.topAnchor.constraint(equalTo: card.topAnchor, constant: inset),
+            content.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -inset)
+        ])
+        return card
+    }
+
+    private static func percentString(_ value: Double) -> String {
+        "\(Int((value * 100).rounded()))%"
+    }
+
     private func buildExtrasPane() -> NSView {
-        let container = NSView()
-
-        let scrollView = NSScrollView()
-        scrollView.translatesAutoresizingMaskIntoConstraints = false
-        scrollView.hasVerticalScroller = true
-        scrollView.drawsBackground = false
-        container.addSubview(scrollView)
-
-        let document = FlippedView()
-        document.translatesAutoresizingMaskIntoConstraints = false
-        scrollView.documentView = document
-
-        let stack = NSStackView()
-        stack.orientation = .vertical
-        stack.alignment = .leading
-        stack.spacing = 12
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        document.addSubview(stack)
-
-        NSLayoutConstraint.activate([
-            document.widthAnchor.constraint(equalTo: scrollView.contentView.widthAnchor),
-            stack.leadingAnchor.constraint(equalTo: document.leadingAnchor, constant: 24),
-            stack.trailingAnchor.constraint(lessThanOrEqualTo: document.trailingAnchor, constant: -24),
-            stack.topAnchor.constraint(equalTo: document.topAnchor, constant: 20),
-            stack.bottomAnchor.constraint(equalTo: document.bottomAnchor, constant: -24)
-        ])
-
-        NSLayoutConstraint.activate([
-            scrollView.leadingAnchor.constraint(equalTo: container.leadingAnchor),
-            scrollView.trailingAnchor.constraint(equalTo: container.trailingAnchor),
-            scrollView.topAnchor.constraint(equalTo: container.topAnchor),
-            scrollView.bottomAnchor.constraint(equalTo: container.bottomAnchor)
-        ])
+        let (container, stack) = makeScrollingStack()
 
         // Throw
-        stack.addArrangedSubview(extrasHeader("Window Throw"))
-        stack.addArrangedSubview(extrasHint(
-            "Flick a window horizontally and it throws to the display on that side. Slower flicks snap; fast flicks throw."))
-        stack.addArrangedSubview(extrasCheckbox("Throw windows between displays",
-                                               on: store.config.throwEnabled,
-                                               #selector(toggleThrowEnabled)))
-
-        let thresholdRow = NSStackView()
-        thresholdRow.orientation = .horizontal
-        thresholdRow.spacing = 10
-        let thresholdLabel = NSTextField(labelWithString: "Flick velocity threshold:")
-        thresholdLabel.textColor = Theme.Color.textSecondary
-        let thresholdField = NSTextField(string: String(format: "%.0f", store.config.throwVelocityThreshold))
-        thresholdField.alignment = .right
-        thresholdField.target = self
-        thresholdField.action = #selector(throwThresholdChanged(_:))
-        thresholdField.widthAnchor.constraint(equalToConstant: 80).isActive = true
-        thresholdField.setAccessibilityLabel("Flick velocity threshold, points per second")
-        let thresholdUnit = NSTextField(labelWithString: "pt/s")
-        thresholdUnit.textColor = Theme.Color.textSecondary
-        thresholdRow.addArrangedSubview(thresholdLabel)
-        thresholdRow.addArrangedSubview(thresholdField)
-        thresholdRow.addArrangedSubview(thresholdUnit)
-        stack.addArrangedSubview(thresholdRow)
-
-        let longThrow = extrasCheckbox("Hold ⌘ on release to keep the window's size and position (long throw)",
-                                       on: store.config.longThrowModifier,
-                                       #selector(toggleLongThrow))
-        stack.addArrangedSubview(longThrow)
-        let haptic = extrasCheckbox("Haptic feedback when a throw lands",
-                                    on: store.config.throwHaptic,
-                                    #selector(toggleThrowHaptic))
-        stack.addArrangedSubview(haptic)
-        throwDependentControls = [thresholdField, longThrow, haptic]
-
-        stack.addArrangedSubview(separator())
+        let throwSwitch = makeSwitch(on: store.config.throwEnabled,
+                                     action: #selector(toggleThrowEnabled),
+                                     label: "Throw windows between displays")
+        let threshold = NSTextField(string: String(format: "%.0f", store.config.throwVelocityThreshold))
+        threshold.target = self
+        threshold.action = #selector(throwThresholdChanged(_:))
+        threshold.setAccessibilityLabel("Flick velocity threshold, points per second")
+        let longThrow = makeSwitch(on: store.config.longThrowModifier,
+                                   action: #selector(toggleLongThrow),
+                                   label: "Hold ⌘ on release to keep the window's size and position")
+        let haptic = makeSwitch(on: store.config.throwHaptic,
+                                action: #selector(toggleThrowHaptic),
+                                label: "Haptic feedback when a throw lands")
+        throwDependentControls = [threshold, longThrow, haptic]
+        addCard(makeCard([
+            makeRow("Throw windows between displays",
+                    subtitle: "Flick a window horizontally and it throws to the display on that side. Slower flicks snap; fast flicks throw.",
+                    accessory: throwSwitch),
+            makeRow("Flick velocity threshold", subtitle: nil,
+                    accessory: unitAccessory(threshold, unit: "pt/s", width: 80)),
+            makeRow("Long throw",
+                    subtitle: "Hold ⌘ on release to keep the window's size and position.",
+                    accessory: longThrow),
+            makeRow("Haptic feedback",
+                    subtitle: "A light tap when a throw lands.",
+                    accessory: haptic)
+        ]), to: stack)
 
         // Mouse triggers
-        stack.addArrangedSubview(extrasHeader("Mouse Triggers"))
-        stack.addArrangedSubview(extrasHint(
-            "Mouse buttons and modifier-only combos can trigger actions. Mouse button shortcuts are stored in config.json (mouseButton); modifier-only combos map their raw modifier bits to an action in modifierOnlyTriggers."))
-        stack.addArrangedSubview(extrasCheckbox("Enable mouse triggers",
-                                               on: store.config.mouseTriggersEnabled,
-                                               #selector(toggleMouseTriggers)))
-        let rightClick = extrasCheckbox("Right-click triggers its shortcut",
-                                        on: store.config.rightClickTriggerEnabled,
-                                        #selector(toggleRightClickTrigger))
-        stack.addArrangedSubview(rightClick)
-        let modifierOnly = extrasCheckbox("Modifier-only combinations trigger actions",
-                                          on: store.config.modifierOnlyEnabled,
-                                          #selector(toggleModifierOnly))
-        stack.addArrangedSubview(modifierOnly)
-        let delayRow = NSStackView()
-        delayRow.orientation = .horizontal
-        delayRow.spacing = 10
-        let delayLabel = NSTextField(labelWithString: "Hold time before a combo fires:")
-        delayLabel.textColor = Theme.Color.textSecondary
-        let delayField = NSTextField(string: String(format: "%.2f", store.config.modifierOnlyDelay))
-        delayField.alignment = .right
-        delayField.target = self
-        delayField.action = #selector(modifierOnlyDelayChanged(_:))
-        delayField.widthAnchor.constraint(equalToConstant: 80).isActive = true
-        delayField.setAccessibilityLabel("Hold time before a combo fires, seconds")
-        let delayUnit = NSTextField(labelWithString: "s")
-        delayUnit.textColor = Theme.Color.textSecondary
-        delayRow.addArrangedSubview(delayLabel)
-        delayRow.addArrangedSubview(delayField)
-        delayRow.addArrangedSubview(delayUnit)
-        stack.addArrangedSubview(delayRow)
-        mouseDependentControls = [rightClick, modifierOnly, delayField]
-
-        stack.addArrangedSubview(separator())
+        let mouseSwitch = makeSwitch(on: store.config.mouseTriggersEnabled,
+                                     action: #selector(toggleMouseTriggers),
+                                     label: "Enable mouse triggers")
+        let rightClick = makeSwitch(on: store.config.rightClickTriggerEnabled,
+                                    action: #selector(toggleRightClickTrigger),
+                                    label: "Right-click triggers its shortcut")
+        let modifierOnly = makeSwitch(on: store.config.modifierOnlyEnabled,
+                                      action: #selector(toggleModifierOnly),
+                                      label: "Modifier-only combinations trigger actions")
+        let delay = NSTextField(string: String(format: "%.2f", store.config.modifierOnlyDelay))
+        delay.target = self
+        delay.action = #selector(modifierOnlyDelayChanged(_:))
+        delay.setAccessibilityLabel("Hold time before a combo fires, seconds")
+        mouseDependentControls = [rightClick, modifierOnly, delay]
+        addCard(makeCard([
+            makeRow("Enable mouse triggers",
+                    subtitle: "Mouse buttons and modifier-only combos can trigger actions. Stored in config.json.",
+                    accessory: mouseSwitch),
+            makeRow("Right-click shortcut",
+                    subtitle: "Right-click triggers the shortcut bound to the pointer position.",
+                    accessory: rightClick),
+            makeRow("Modifier-only combinations",
+                    subtitle: "Holding modifiers alone can trigger an action.",
+                    accessory: modifierOnly),
+            makeRow("Hold time before a combo fires", subtitle: nil,
+                    accessory: unitAccessory(delay, unit: "s", width: 70))
+        ]), to: stack)
 
         // Displays
-        stack.addArrangedSubview(extrasHeader("Displays"))
-        stack.addArrangedSubview(extrasHint(
-            "Zones normally apply to the display the window is on. Spanning treats every connected display as one large desktop, so “Right Half” etc. cover all screens."))
-        stack.addArrangedSubview(extrasCheckbox("Treat all displays as one",
-                                               on: store.config.treatAllDisplaysAsOne,
-                                               #selector(toggleTreatAllDisplaysAsOne)))
-
-        let animRow = NSStackView()
-        animRow.orientation = .horizontal
-        animRow.spacing = 10
-        let animCheckbox = NSButton(checkboxWithTitle: "Animate window moves",
-                                    target: self,
-                                    action: #selector(toggleMoveAnimations))
-        animCheckbox.state = store.config.moveAnimationsEnabled ? .on : .off
-        let durationLabel = NSTextField(labelWithString: "Duration:")
-        durationLabel.textColor = Theme.Color.textSecondary
-        let durationField = NSTextField(string: String(format: "%.2f", store.config.moveAnimationDuration))
-        durationField.alignment = .right
-        durationField.target = self
-        durationField.action = #selector(moveAnimationDurationChanged(_:))
-        durationField.widthAnchor.constraint(equalToConstant: 60).isActive = true
-        durationField.setAccessibilityLabel("Window move animation duration, seconds")
-        let durationUnit = NSTextField(labelWithString: "s")
-        durationUnit.textColor = Theme.Color.textSecondary
-        animRow.addArrangedSubview(animCheckbox)
-        animRow.addArrangedSubview(durationLabel)
-        animRow.addArrangedSubview(durationField)
-        animRow.addArrangedSubview(durationUnit)
-        stack.addArrangedSubview(animRow)
-        animationDependentControls = [durationField]
-
-        // Spaces
-        stack.addArrangedSubview(separator())
-        stack.addArrangedSubview(extrasHeader("Spaces"))
-        stack.addArrangedSubview(extrasHint(
-            "Move Window to Space 1…10 uses the private CGS API. Next/Previous Space use ⌃← / ⌃→; make sure the Mission Control “Move left/right a space” shortcuts are enabled in System Settings → Keyboard → Keyboard Shortcuts."))
-
-        stack.addArrangedSubview(separator())
+        let spanSwitch = makeSwitch(on: store.config.treatAllDisplaysAsOne,
+                                    action: #selector(toggleTreatAllDisplaysAsOne),
+                                    label: "Treat all displays as one")
+        let animate = makeSwitch(on: store.config.moveAnimationsEnabled,
+                                 action: #selector(toggleMoveAnimations),
+                                 label: "Animate window moves")
+        let duration = NSTextField(string: String(format: "%.2f", store.config.moveAnimationDuration))
+        duration.target = self
+        duration.action = #selector(moveAnimationDurationChanged(_:))
+        duration.setAccessibilityLabel("Window move animation duration, seconds")
+        animationDependentControls = [duration]
+        addCard(makeCard([
+            makeRow("Treat all displays as one",
+                    subtitle: "Zones span every connected display, so “Right Half” covers all screens.",
+                    accessory: spanSwitch),
+            makeRow("Animate window moves", subtitle: nil, accessory: animate),
+            makeRow("Animation duration", subtitle: nil,
+                    accessory: unitAccessory(duration, unit: "s", width: 70))
+        ]), to: stack)
 
         // Todo mode
-        stack.addArrangedSubview(extrasHeader("Todo Mode"))
-        stack.addArrangedSubview(extrasHint(
-            "Todo Mode docks the todo list to a screen edge as a persistent sidebar. Open it from the menu bar icon → Todo List. In Todo mode, stashing a window files its title in this list."))
-        stack.addArrangedSubview(extrasCheckbox("Todo mode: sidebar attached to a screen edge",
-                                               on: store.config.todoModeEnabled,
-                                               #selector(toggleTodoMode)))
-        let sideRow = NSStackView()
-        sideRow.orientation = .horizontal
-        sideRow.spacing = 10
-        let sideLabel = NSTextField(labelWithString: "Sidebar edge:")
-        sideLabel.textColor = Theme.Color.textSecondary
+        let todoSwitch = makeSwitch(on: store.config.todoModeEnabled,
+                                    action: #selector(toggleTodoMode),
+                                    label: "Todo mode: sidebar attached to a screen edge")
         let sidePopup = NSPopUpButton(frame: .zero, pullsDown: false)
         for position in SidebarPosition.allCases {
             sidePopup.addItem(withTitle: position.title)
@@ -1499,50 +1421,62 @@ final class SettingsWindowController: NSWindowController, NSTableViewDataSource,
         sidePopup.target = self
         sidePopup.action = #selector(todoPositionChanged(_:))
         sidePopup.setAccessibilityLabel("Todo sidebar edge")
-        sideRow.addArrangedSubview(sideLabel)
-        sideRow.addArrangedSubview(sidePopup)
-        let widthLabel = NSTextField(labelWithString: "Width:")
-        widthLabel.textColor = Theme.Color.textSecondary
-        let widthField = NSTextField(string: String(format: "%.0f", store.config.todoSidebarWidth))
-        widthField.alignment = .right
-        widthField.target = self
-        widthField.action = #selector(todoWidthChanged(_:))
-        widthField.widthAnchor.constraint(equalToConstant: 80).isActive = true
-        widthField.setAccessibilityLabel("Todo sidebar width, points")
-        let widthUnit = NSTextField(labelWithString: "pt")
-        widthUnit.textColor = Theme.Color.textSecondary
-        sideRow.addArrangedSubview(widthLabel)
-        sideRow.addArrangedSubview(widthField)
-        sideRow.addArrangedSubview(widthUnit)
-        stack.addArrangedSubview(sideRow)
+        let width = NSTextField(string: String(format: "%.0f", store.config.todoSidebarWidth))
+        width.target = self
+        width.action = #selector(todoWidthChanged(_:))
+        width.setAccessibilityLabel("Todo sidebar width, points")
+        let autoHide = makeSwitch(on: store.config.todoAutoHideStashed,
+                                  action: #selector(toggleTodoAutoHide),
+                                  label: "In Todo mode, stashing a window also files it in the todo list")
+        todoDependentControls = [sidePopup, width, autoHide]
+        addCard(makeCard([
+            makeRow("Todo mode",
+                    subtitle: "Docks the todo list to a screen edge as a persistent sidebar. Open it from the menu bar icon → Todo List.",
+                    accessory: todoSwitch),
+            makeRow("Sidebar edge", subtitle: nil, accessory: sidePopup),
+            makeRow("Sidebar width", subtitle: nil,
+                    accessory: unitAccessory(width, unit: "pt", width: 80)),
+            makeRow("File stashed windows",
+                    subtitle: "Stashing a window in Todo mode also adds its title to the list.",
+                    accessory: autoHide)
+        ]), to: stack)
 
-        let todoAutoHide = extrasCheckbox("In Todo mode, stashing a window also files it in the todo list",
-                                          on: store.config.todoAutoHideStashed,
-                                          #selector(toggleTodoAutoHide))
-        stack.addArrangedSubview(todoAutoHide)
-        todoDependentControls = [sidePopup, widthField, todoAutoHide]
-
-        stack.addArrangedSubview(separator())
+        // Spaces
+        stack.addArrangedSubview(GroupLabel("Spaces"))
+        stack.addArrangedSubview(extrasHint(
+            "Move Window to Space 1…10 uses the private CGS API. Next/Previous Space use ⌃← / ⌃→; make sure the Mission Control “Move left/right a space” shortcuts are enabled in System Settings → Keyboard → Keyboard Shortcuts."))
 
         // App rules
-        stack.addArrangedSubview(extrasHeader("App Rules"))
+        stack.addArrangedSubview(GroupLabel("App Rules"))
         stack.addArrangedSubview(extrasHint(
             "Snap a window automatically when one of these apps opens it. Add the app currently in front, then choose the action."))
         let addRule = NSButton(title: "Add Frontmost App…", target: self, action: #selector(addAppRule))
+        addRule.toolTip = "Add the app that is frontmost right now."
         stack.addArrangedSubview(addRule)
-
         let rulesStack = NSStackView()
         rulesStack.orientation = .vertical
-        rulesStack.spacing = 6
+        rulesStack.alignment = .leading
+        rulesStack.spacing = Theme.Spacing.s
         rulesStack.identifier = NSUserInterfaceItemIdentifier("appRulesList")
         appRulesStack = rulesStack
-        stack.addArrangedSubview(rulesStack)
+        addCard(makeCard(containing: rulesStack), to: stack)
         refreshAppRules()
 
         return container
     }
 
-    @objc private func toggleHideMenuBarIcon(_ sender: NSButton) {
+    private func makeSwitch(on: Bool, action: Selector,
+                            label: String, toolTip: String? = nil) -> NSSwitch {
+        let toggle = NSSwitch()
+        toggle.state = on ? .on : .off
+        toggle.target = self
+        toggle.action = action
+        toggle.toolTip = toolTip
+        toggle.setAccessibilityLabel(label)
+        return toggle
+    }
+
+    @objc private func toggleHideMenuBarIcon(_ sender: NSSwitch) {
         store.update { $0.hideMenuBarIcon = sender.state == .on }
         updateDependentControls()
     }
@@ -1665,6 +1599,7 @@ final class SettingsWindowController: NSWindowController, NSTableViewDataSource,
 
     private var appRulesStack: NSStackView?
     private var iconSizeLabel: NSTextField?
+    private var reticleOpacityLabel: NSTextField?
 
     // MARK: Shortcuts
 
@@ -1696,13 +1631,23 @@ final class SettingsWindowController: NSWindowController, NSTableViewDataSource,
             stack.bottomAnchor.constraint(equalTo: document.bottomAnchor, constant: -20)
         ])
 
+        let search = NSSearchField()
+        search.placeholderString = "Search actions"
+        search.target = self
+        search.action = #selector(shortcutSearchChanged(_:))
+        search.setAccessibilityLabel("Search actions")
+        stack.addArrangedSubview(search)
+
         for category in ActionCategory.allCases {
             let header = NSTextField(labelWithString: category.rawValue.uppercased())
             header.font = .systemFont(ofSize: 10, weight: .bold)
             header.textColor = Theme.Color.textSecondary
             stack.addArrangedSubview(header)
+            shortcutHeaders.append((category, header))
             for action in category.actions {
-                stack.addArrangedSubview(makeShortcutRow(action))
+                let row = makeShortcutRow(action)
+                shortcutRows.append((category, action, row))
+                stack.addArrangedSubview(row)
             }
             stack.setCustomSpacing(18, after: header)
         }
@@ -1733,7 +1678,12 @@ final class SettingsWindowController: NSWindowController, NSTableViewDataSource,
 
         let recorder = ShortcutRecorderView(shortcut: store.shortcut(for: action))
         recorder.onChange = { [weak self] shortcut in
-            ConfigStore.shared.setShortcut(shortcut, for: action)
+            if !ConfigStore.shared.setShortcut(shortcut, for: action) {
+                NSSound.beep()
+                NSAccessibility.post(element: recorder, notification: .announcementRequested,
+                                     userInfo: [.announcement: "That shortcut is already in use.",
+                                                .priority: NSAccessibilityPriorityLevel.high.rawValue])
+            }
             self?.refreshRecorders()
         }
         recorders.append((action, recorder))
@@ -1761,12 +1711,23 @@ final class SettingsWindowController: NSWindowController, NSTableViewDataSource,
         }
     }
 
+    @objc private func shortcutSearchChanged(_ sender: NSSearchField) {
+        let query = sender.stringValue.trimmingCharacters(in: .whitespaces)
+        var visible: Set<ActionCategory> = []
+        for entry in shortcutRows {
+            let matches = query.isEmpty || entry.action.title.localizedCaseInsensitiveContains(query)
+            entry.row.isHidden = !matches
+            if matches { visible.insert(entry.category) }
+        }
+        for (category, header) in shortcutHeaders {
+            header.isHidden = !visible.contains(category)
+        }
+    }
+
     private func refreshAccessibilityStatus() {
         let trusted = AXIsProcessTrusted()
-        accessibilityStatus?.stringValue = trusted
-            ? "Accessibility: granted"
-            : "Accessibility: not granted"
-        accessibilityStatus?.textColor = trusted ? .systemGreen : .systemOrange
+        accessibilityStatus?.stringValue = trusted ? "Granted" : "Not granted"
+        accessibilityStatus?.textColor = trusted ? Theme.Color.success : Theme.Color.warning
     }
 
     // MARK: Snap areas
@@ -1808,15 +1769,22 @@ final class SettingsWindowController: NSWindowController, NSTableViewDataSource,
             self?.selectedAreaID = id
             self?.refreshSnapAreas()
         }
+        previewView.onUpdate = { [weak self] id, rect in
+            guard let self else { return }
+            self.selectedAreaID = id
+            self.updateSelectedArea { area in
+                area.x = Double(rect.minX)
+                area.y = Double(rect.minY)
+                area.width = Double(rect.width)
+                area.height = Double(rect.height)
+            }
+        }
 
         let controls = NSStackView()
         controls.orientation = .vertical
         controls.alignment = .leading
-        controls.spacing = 10
+        controls.spacing = Theme.Spacing.m
         controls.translatesAutoresizingMaskIntoConstraints = false
-        container.addSubview(controls)
-
-        controls.addArrangedSubview(GroupLabel("Snap Areas"))
 
         let hint = NSTextField(wrappingLabelWithString:
             "Drag on the preview to create an area. Areas can be limited to a display or orientation. Drag a window onto an area without holding a modifier to snap to it.")
@@ -1904,15 +1872,19 @@ final class SettingsWindowController: NSWindowController, NSTableViewDataSource,
         }
         controls.addArrangedSubview(presetRow)
 
+        let controlsCard = makeCard(containing: controls)
+        controlsCard.translatesAutoresizingMaskIntoConstraints = false
+        container.addSubview(controlsCard)
+
         NSLayoutConstraint.activate([
             previewView.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: Theme.Spacing.xl),
             previewView.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -Theme.Spacing.xl),
             previewView.topAnchor.constraint(equalTo: container.topAnchor, constant: Theme.Spacing.l),
             previewView.heightAnchor.constraint(equalToConstant: 260),
-            controls.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: Theme.Spacing.xl),
-            controls.trailingAnchor.constraint(lessThanOrEqualTo: container.trailingAnchor, constant: -Theme.Spacing.xl),
-            controls.topAnchor.constraint(equalTo: previewView.bottomAnchor, constant: Theme.Spacing.m),
-            controls.bottomAnchor.constraint(equalTo: container.bottomAnchor, constant: -Theme.Spacing.xl),
+            controlsCard.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: Theme.Spacing.xl),
+            controlsCard.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -Theme.Spacing.xl),
+            controlsCard.topAnchor.constraint(equalTo: previewView.bottomAnchor, constant: Theme.Spacing.m),
+            controlsCard.bottomAnchor.constraint(equalTo: container.bottomAnchor, constant: -Theme.Spacing.xl),
 
             container.leadingAnchor.constraint(equalTo: document.leadingAnchor),
             container.trailingAnchor.constraint(equalTo: document.trailingAnchor),
@@ -2037,33 +2009,33 @@ final class SettingsWindowController: NSWindowController, NSTableViewDataSource,
         NSWorkspace.shared.open(url)
     }
 
-    @objc private func toggleDragSnap(_ sender: NSButton) {
+    @objc private func toggleDragSnap(_ sender: NSSwitch) {
         store.update { $0.dragToSnapEnabled = sender.state == .on }
     }
 
-    @objc private func toggleNoModifierDrag(_ sender: NSButton) {
+    @objc private func toggleNoModifierDrag(_ sender: NSSwitch) {
         store.update { $0.dragWithoutModifier = sender.state == .on }
     }
 
-    @objc private func toggleEdgeSnap(_ sender: NSButton) {
+    @objc private func toggleEdgeSnap(_ sender: NSSwitch) {
         store.update {
             $0.dragModifiers = sender.state == .on ? WindowAction.controlOption.rawValue : 0
         }
     }
 
-    @objc private func toggleCycle(_ sender: NSButton) {
+    @objc private func toggleCycle(_ sender: NSSwitch) {
         store.update { $0.cycleHalfSizes = sender.state == .on }
     }
 
-    @objc private func toggleMoveCursor(_ sender: NSButton) {
+    @objc private func toggleMoveCursor(_ sender: NSSwitch) {
         store.update { $0.moveCursorWithWindow = sender.state == .on }
     }
 
-    @objc private func toggleAllowAnyShortcut(_ sender: NSButton) {
+    @objc private func toggleAllowAnyShortcut(_ sender: NSSwitch) {
         store.update { $0.allowAnyShortcut = sender.state == .on }
     }
 
-    @objc private func toggleDoubleClickTitleBar(_ sender: NSButton) {
+    @objc private func toggleDoubleClickTitleBar(_ sender: NSSwitch) {
         store.update { $0.doubleClickTitleBar = sender.state == .on }
     }
 
@@ -2114,7 +2086,7 @@ final class SettingsWindowController: NSWindowController, NSTableViewDataSource,
         alert.runModal()
     }
 
-    @objc private func toggleLaunchAtLogin(_ sender: NSButton) {
+    @objc private func toggleLaunchAtLogin(_ sender: NSSwitch) {
         let enabled = sender.state == .on
         guard LaunchAtLogin.set(enabled) else {
             sender.state = enabled ? .off : .on
@@ -2164,20 +2136,20 @@ final class SettingsWindowController: NSWindowController, NSTableViewDataSource,
         store.update { $0.gapNotch = clamped }
     }
 
-    @objc private func toggleUniformGaps(_ sender: NSButton) {
+    @objc private func toggleUniformGaps(_ sender: NSSwitch) {
         store.update { $0.useUniformGaps = sender.state == .on }
         for field in edgeGapFields.values {
             field.isEnabled = sender.state == .off
         }
     }
 
-    @objc private func toggleMaximizeGaps(_ sender: NSButton) {
+    @objc private func toggleMaximizeGaps(_ sender: NSSwitch) {
         store.update { $0.gapsApplyToMaximize = sender.state == .on }
     }
 
     // MARK: Extras
 
-    @objc private func toggleReticleEnabled(_ sender: NSButton) {
+    @objc private func toggleReticleEnabled(_ sender: NSSwitch) {
         store.update { $0.reticleEnabled = sender.state == .on }
         updateDependentControls()
     }
@@ -2188,15 +2160,16 @@ final class SettingsWindowController: NSWindowController, NSTableViewDataSource,
         store.update { $0.reticleGrid = modes[index] }
     }
 
-    @objc private func toggleReticleModifier(_ sender: NSButton) {
+    @objc private func toggleReticleModifier(_ sender: NSSwitch) {
         store.update { $0.reticleRequiresModifier = sender.state == .on }
     }
 
     @objc private func reticleOpacityChanged(_ sender: NSSlider) {
         store.update { $0.reticleOpacity = Double(sender.doubleValue) }
+        reticleOpacityLabel?.stringValue = Self.percentString(Double(sender.doubleValue))
     }
 
-    @objc private func toggleThrowEnabled(_ sender: NSButton) {
+    @objc private func toggleThrowEnabled(_ sender: NSSwitch) {
         store.update { $0.throwEnabled = sender.state == .on }
         updateDependentControls()
     }
@@ -2208,24 +2181,24 @@ final class SettingsWindowController: NSWindowController, NSTableViewDataSource,
         store.update { $0.throwVelocityThreshold = clamped }
     }
 
-    @objc private func toggleLongThrow(_ sender: NSButton) {
+    @objc private func toggleLongThrow(_ sender: NSSwitch) {
         store.update { $0.longThrowModifier = sender.state == .on }
     }
 
-    @objc private func toggleThrowHaptic(_ sender: NSButton) {
+    @objc private func toggleThrowHaptic(_ sender: NSSwitch) {
         store.update { $0.throwHaptic = sender.state == .on }
     }
 
-    @objc private func toggleMouseTriggers(_ sender: NSButton) {
+    @objc private func toggleMouseTriggers(_ sender: NSSwitch) {
         store.update { $0.mouseTriggersEnabled = sender.state == .on }
         updateDependentControls()
     }
 
-    @objc private func toggleRightClickTrigger(_ sender: NSButton) {
+    @objc private func toggleRightClickTrigger(_ sender: NSSwitch) {
         store.update { $0.rightClickTriggerEnabled = sender.state == .on }
     }
 
-    @objc private func toggleModifierOnly(_ sender: NSButton) {
+    @objc private func toggleModifierOnly(_ sender: NSSwitch) {
         store.update { $0.modifierOnlyEnabled = sender.state == .on }
     }
 
@@ -2237,11 +2210,11 @@ final class SettingsWindowController: NSWindowController, NSTableViewDataSource,
         store.update { $0.modifierOnlyDelay = clamped }
     }
 
-    @objc private func toggleTreatAllDisplaysAsOne(_ sender: NSButton) {
+    @objc private func toggleTreatAllDisplaysAsOne(_ sender: NSSwitch) {
         store.update { $0.treatAllDisplaysAsOne = sender.state == .on }
     }
 
-    @objc private func toggleMoveAnimations(_ sender: NSButton) {
+    @objc private func toggleMoveAnimations(_ sender: NSSwitch) {
         store.update { $0.moveAnimationsEnabled = sender.state == .on }
         updateDependentControls()
     }
@@ -2254,7 +2227,7 @@ final class SettingsWindowController: NSWindowController, NSTableViewDataSource,
         store.update { $0.moveAnimationDuration = clamped }
     }
 
-    @objc private func toggleTodoMode(_ sender: NSButton) {
+    @objc private func toggleTodoMode(_ sender: NSSwitch) {
         store.update { $0.todoModeEnabled = sender.state == .on }
         updateDependentControls()
     }
@@ -2272,7 +2245,7 @@ final class SettingsWindowController: NSWindowController, NSTableViewDataSource,
         store.update { $0.todoSidebarWidth = clamped }
     }
 
-    @objc private func toggleTodoAutoHide(_ sender: NSButton) {
+    @objc private func toggleTodoAutoHide(_ sender: NSSwitch) {
         store.update { $0.todoAutoHideStashed = sender.state == .on }
     }
 
@@ -2528,7 +2501,7 @@ final class SettingsWindowController: NSWindowController, NSTableViewDataSource,
         }
     }
 
-    @objc private func toggleWorkspaceLaunchApps(_ sender: NSButton) {
+    @objc private func toggleWorkspaceLaunchApps(_ sender: NSSwitch) {
         WorkspaceManager.shared.setLaunchMissingApps(sender.state == .on)
     }
 
@@ -2556,7 +2529,7 @@ final class SettingsWindowController: NSWindowController, NSTableViewDataSource,
             : "Excluded: " + excluded.joined(separator: ", ")
     }
 
-    @objc private func toggleMagneticSnap(_ sender: NSButton) {
+    @objc private func toggleMagneticSnap(_ sender: NSSwitch) {
         store.update { $0.magneticSnap.enabled = sender.state == .on }
         refreshMagneticSnap()
     }
@@ -2583,19 +2556,19 @@ final class SettingsWindowController: NSWindowController, NSTableViewDataSource,
         store.update { $0.magneticSnap.strength = value }
     }
 
-    @objc private func toggleMagneticAnimate(_ sender: NSButton) {
+    @objc private func toggleMagneticAnimate(_ sender: NSSwitch) {
         store.update { $0.magneticSnap.animate = sender.state == .on }
     }
 
-    @objc private func toggleMagneticIndicator(_ sender: NSButton) {
+    @objc private func toggleMagneticIndicator(_ sender: NSSwitch) {
         store.update { $0.magneticSnap.showIndicator = sender.state == .on }
     }
 
-    @objc private func toggleMagneticCenters(_ sender: NSButton) {
+    @objc private func toggleMagneticCenters(_ sender: NSSwitch) {
         store.update { $0.magneticSnap.includeCenters = sender.state == .on }
     }
 
-    @objc private func toggleMagneticFixedSize(_ sender: NSButton) {
+    @objc private func toggleMagneticFixedSize(_ sender: NSSwitch) {
         store.update { $0.magneticSnap.excludeFixedSizeWindows = sender.state == .on }
     }
 
@@ -2674,7 +2647,8 @@ final class SettingsWindowController: NSWindowController, NSTableViewDataSource,
             let row = NSTextField(labelWithString:
                 "\(rule.name) — priority \(rule.priority), base confidence \(Int((rule.baseConfidence * 100).rounded()))% — \(detail)")
             row.textColor = rule.enabled ? .labelColor : .disabledControlTextColor
-            row.lineBreakMode = .byTruncatingTail
+            row.lineBreakMode = .byWordWrapping
+            row.maximumNumberOfLines = 0
             row.toolTip = row.stringValue
             row.preferredMaxLayoutWidth = 600
             stack.addArrangedSubview(row)
@@ -2702,14 +2676,15 @@ final class SettingsWindowController: NSWindowController, NSTableViewDataSource,
             let row = NSTextField(labelWithString:
                 "\(status) · \(entry.title) · \(Int((entry.confidence * 100).rounded()))% · \(formatter.string(from: entry.date))")
             row.textColor = Theme.Color.textSecondary
-            row.lineBreakMode = .byTruncatingTail
+            row.lineBreakMode = .byWordWrapping
+            row.maximumNumberOfLines = 0
             row.toolTip = row.stringValue
             row.preferredMaxLayoutWidth = 600
             stack.addArrangedSubview(row)
         }
     }
 
-    @objc private func toggleIntelligence(_ sender: NSButton) {
+    @objc private func toggleIntelligence(_ sender: NSSwitch) {
         store.update { $0.intelligence.enabled = sender.state == .on }
         if sender.state == .on, store.config.intelligence.contextDetectionEnabled {
             ApplicationContextMonitor.shared.start()
@@ -2717,11 +2692,11 @@ final class SettingsWindowController: NSWindowController, NSTableViewDataSource,
         refreshIntelligence()
     }
 
-    @objc private func toggleIntelligenceAutomatic(_ sender: NSButton) {
+    @objc private func toggleIntelligenceAutomatic(_ sender: NSSwitch) {
         store.update { $0.intelligence.automaticSuggestions = sender.state == .on }
     }
 
-    @objc private func toggleIntelligenceContext(_ sender: NSButton) {
+    @objc private func toggleIntelligenceContext(_ sender: NSSwitch) {
         let enabled = sender.state == .on
         store.update { $0.intelligence.contextDetectionEnabled = enabled }
         if enabled, store.config.intelligence.enabled {

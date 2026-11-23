@@ -64,7 +64,7 @@ struct IntelligenceRule: Codable, Equatable, Identifiable {
         self.priority = min(max(priority, 0), 100)
         self.groups = groups
         self.minRunningApps = max(0, minRunningApps)
-        self.baseConfidence = min(max(baseConfidence, 0), 1)
+        self.baseConfidence = baseConfidence.isFinite ? min(max(baseConfidence, 0), 1) : 0.6
         self.slots = slots
     }
 

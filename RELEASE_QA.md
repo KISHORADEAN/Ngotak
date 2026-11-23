@@ -1,6 +1,6 @@
 # Release QA — Ngotak 1.3.0
 
-Test date: 2026-11-22
+Test date: 2026-11-23
 Host: macOS 27.3 (build 26C5047e), Apple Silicon (arm64), Xcode 27.2,
 Swift 6.4.2.
 
@@ -17,15 +17,17 @@ Status vocabulary: **PASS** (ran and passed), **FAIL** (ran and failed),
 | --- | --- | --- | --- |
 | Debug build | `swift build` | PASS | clean, no warnings |
 | Release build | `swift build -c release` | PASS | clean, no warnings |
-| Unit tests | `swift test` | PASS | 36 tests, 0 failures |
+| Unit tests | `swift test` | PASS | 59 tests, 0 failures (36 baseline + 23 regression) |
 | Default shortcut collisions | `Ngotak --shortcut-collisions` | PASS | 49 bound, 0 collisions |
-| Bundle packaging | `scripts/build-release.sh` | PASS | `dist/Ngotak.app`, 1.7 MB |
-| DMG creation | `scripts/create-dmg.sh` | PASS | `dist/Ngotak-1.3.0.dmg`, 1.0 MB |
+| Bundle packaging | `scripts/build-release.sh` | PASS | `dist/Ngotak.app`, 1.9 MB |
+| DMG creation | `scripts/create-dmg.sh` | PASS | `dist/Ngotak-1.3.0.dmg`, 1.1 MB |
 | DMG integrity | `hdiutil verify` | PASS | CRC valid |
+| Settings rendering | `Ngotak --snapshot-ui` | PASS | 8 panes at 990×600 content; dark mode spot-checked |
 | Artifact verification | `scripts/verify-release.sh` | PASS | dev mode, signature checks skipped |
 | Checksums | `dist/SHA256SUMS.txt` | PASS | generated for app binary and DMG |
-| Info.plist lint | `plutil -lint` | PASS | |
-| Shell script syntax | `bash -n scripts/*.sh build.sh` | PASS | |
+| Info.plist lint | `plutil -lint Resources/Info.plist` | PASS | |
+| Shell script syntax | `bash -n build.sh scripts/*.sh` | PASS | 6 of 6 |
+| Workflow YAML | Ruby `YAML.load_file` | PASS | `ci.yml`, `release.yml` parse |
 | Network-code scan | `rg "URLSession\|NWConnection\|http"` | PASS | no matches in `Sources/` |
 | Signature | `codesign -dvvv` | BLOCKED | 0 valid identities installed |
 | Notarization | `notarytool` | BLOCKED | requires Developer ID + Apple account |
@@ -124,13 +126,18 @@ Everything in section 3 is therefore NOT TESTED, not "assumed working".
 ## 4. Known limitations (verified by inspection, not by testing)
 
 - arm64-only artifact; no universal build step exists.
+- In a signed release the DMG is Developer ID signed and contains a stapled
+  app, but the DMG is not separately notarized/stapled. This flow was not run
+  (no identity).
 - Spaces depends on private APIs; failure mode is graceful but untested on a
   macOS release that removed the symbols.
 - Fixed-size windows cannot be resized by Accessibility; Ngotak does not read
   `AXMinimumSize` to pre-empt this.
 - Layout/workspace matching is title-based and can miss renamed windows.
-- `NSScreen.screens[0]`-style access has been removed from the audited paths,
-  but display hot-plug behaviour was not exercised.
+- `NSScreen.screens[0]`-style access was removed from the audited crash paths.
+  Two last-resort helpers still end in `NSScreen.main ?? NSScreen.screens[0]`
+  and one spanning calculation indexes `screens[0]` after checking
+  `count > 1`; display hot-plug behaviour was not exercised.
 
 ## 5. Exit criteria for the release candidate
 

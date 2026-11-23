@@ -16,8 +16,7 @@ name: Release
 #   NGOTAK_APPLE_ID              Apple ID for notarization
 #   NGOTAK_APP_PASSWORD          app-specific password for that Apple ID
 #
-# Note: actions/checkout is pinned to a major tag for readability. Pin every
-# third-party action to a full commit SHA before this repository goes public.
+# Every action is pinned to a full commit SHA (comment shows the tag).
 
 on:
   push:
@@ -34,26 +33,23 @@ concurrency:
 jobs:
   release:
     name: Build, sign, package, verify
-    runs-on: macos-14
+    # macos-14 was retired from GitHub-hosted runners on 2026-11-02.
+    runs-on: macos-15
     timeout-minutes: 60
     permissions:
-      contents: write   # only used by the final publish step
-
-    env:
-      NGOTAK_SIGN_IDENTITY: ${{ secrets.NGOTAK_SIGN_IDENTITY }}
-      NGOTAK_TEAM_ID: ${{ secrets.NGOTAK_TEAM_ID }}
-      NGOTAK_APPLE_ID: ${{ secrets.NGOTAK_APPLE_ID }}
-      NGOTAK_APP_PASSWORD: ${{ secrets.NGOTAK_APP_PASSWORD }}
-      NGOTAK_NOTARY_PROFILE: ngotak-ci
-      NGOTAK_ALLOW_DIRTY: "0"
+      contents: read
+    outputs:
+      signed: ${{ steps.state.outputs.signed }}
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Verify tag matches Info.plist version
+        if: startsWith(github.ref, 'refs/tags/')
         run: |
           set -euo pipefail
           tag="${GITHUB_REF_NAME#v}"
@@ -66,6 +62,7 @@ jobs:
 
       - name: Show toolchain
         run: |
+          sw_vers
           swift --version
           xcodebuild -version
 
@@ -75,13 +72,29 @@ jobs:
       - name: Test
         run: swift test
 
+      # Secrets cannot be referenced from step-level `if` expressions (the
+      # workflow does not parse). Probe them in a script and publish an output.
+      - name: Detect signing credentials
+        id: signing-secrets
+        env:
+          APPLE_CERTIFICATE_P12: ${{ secrets.APPLE_CERTIFICATE_P12 }}
+          NGOTAK_SIGN_IDENTITY: ${{ secrets.NGOTAK_SIGN_IDENTITY }}
+        run: |
+          if [ -n "$APPLE_CERTIFICATE_P12" ] && [ -n "$NGOTAK_SIGN_IDENTITY" ]; then
+            echo "available=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::signing secrets are absent; building an UNSIGNED development artifact"
+            echo "available=false" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Import Developer ID certificate
         id: signing
-        if: ${{ env.NGOTAK_SIGN_IDENTITY != '' && secrets.APPLE_CERTIFICATE_P12 != '' }}
+        if: steps.signing-secrets.outputs.available == 'true'
         env:
           APPLE_CERTIFICATE_P12: ${{ secrets.APPLE_CERTIFICATE_P12 }}
           APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
           KEYCHAIN_PASSWORD: ${{ secrets.KEYCHAIN_PASSWORD }}
+          NGOTAK_SIGN_IDENTITY: ${{ secrets.NGOTAK_SIGN_IDENTITY }}
         run: |
           set -euo pipefail
           KEYCHAIN="$RUNNER_TEMP/ngotak-signing.keychain-db"
@@ -102,43 +115,45 @@ jobs:
           echo "signed=true" >> "$GITHUB_OUTPUT"
 
       - name: Build release bundle
-        run: |
-          set -euo pipefail
-          if [ "${{ steps.signing.outputs.signed }}" = "true" ]; then
-            ./scripts/build-release.sh
-          else
-            echo "::warning::signing secrets are absent; building an UNSIGNED development artifact"
-            NGOTAK_ALLOW_DIRTY=1 ./scripts/build-release.sh
-          fi
+        env:
+          NGOTAK_SIGN_IDENTITY: ${{ secrets.NGOTAK_SIGN_IDENTITY }}
+        run: ./scripts/build-release.sh
 
       - name: Store notary credentials
-        if: ${{ steps.signing.outputs.signed == 'true' }}
+        if: steps.signing.outputs.signed == 'true'
         env:
           KEYCHAIN_PASSWORD: ${{ secrets.KEYCHAIN_PASSWORD }}
+          NGOTAK_TEAM_ID: ${{ secrets.NGOTAK_TEAM_ID }}
+          NGOTAK_APPLE_ID: ${{ secrets.NGOTAK_APPLE_ID }}
+          NGOTAK_APP_PASSWORD: ${{ secrets.NGOTAK_APP_PASSWORD }}
         run: |
           set -euo pipefail
-          xcrun notarytool store-credentials "$NGOTAK_NOTARY_PROFILE" \
+          xcrun notarytool store-credentials "ngotak-ci" \
             --apple-id "$NGOTAK_APPLE_ID" \
             --team-id "$NGOTAK_TEAM_ID" \
             --password "$NGOTAK_APP_PASSWORD" \
             --keychain "$RUNNER_TEMP/ngotak-signing.keychain-db"
 
       - name: Notarize and staple the app
-        if: ${{ steps.signing.outputs.signed == 'true' }}
+        if: steps.signing.outputs.signed == 'true'
         env:
           NGOTAK_CI: "1"
+          NGOTAK_NOTARY_PROFILE: ngotak-ci
         run: ./scripts/notarize.sh
 
       - name: Create DMG
+        env:
+          NGOTAK_SIGN_IDENTITY: ${{ secrets.NGOTAK_SIGN_IDENTITY }}
         run: ./scripts/create-dmg.sh
 
       - name: Verify artifacts
         run: |
           set -euo pipefail
+          dmg="dist/Ngotak-$(plutil -extract CFBundleShortVersionString raw -o - Resources/Info.plist).dmg"
           if [ "${{ steps.signing.outputs.signed }}" = "true" ]; then
-            NGOTAK_REQUIRE_SIGNED=1 ./scripts/verify-release.sh "dist/Ngotak-$(plutil -extract CFBundleShortVersionString raw -o - Resources/Info.plist).dmg"
+            NGOTAK_REQUIRE_SIGNED=1 ./scripts/verify-release.sh "$dmg"
           else
-            ./scripts/verify-release.sh "dist/Ngotak-$(plutil -extract CFBundleShortVersionString raw -o - Resources/Info.plist).dmg"
+            ./scripts/verify-release.sh "$dmg"
           fi
 
       - name: Create ZIP artifact
@@ -150,7 +165,7 @@ jobs:
           cat dist/SHA256SUMS.txt
 
       - name: Upload artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: ngotak-${{ github.ref_name }}
           path: |
@@ -160,21 +175,18 @@ jobs:
             dist/*.build.txt
           if-no-files-found: error
 
-      - name: Publish GitHub Release
-        if: ${{ steps.signing.outputs.signed == 'true' }}
-        uses: softprops/action-gh-release@v2
-        with:
-          files: |
-            dist/*.dmg
-            dist/*.zip
-            dist/SHA256SUMS.txt
-          body_path: RELEASE_NOTES.md
-          draft: true
-          prerelease: false
-          fail_on_unmatched_files: true
+      - name: Record signing state
+        id: state
+        if: always()
+        run: |
+          if [ "${{ steps.signing.outputs.signed }}" = "true" ]; then
+            echo "signed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Refuse to publish unsigned
-        if: ${{ steps.signing.outputs.signed != 'true' }}
+        if: steps.signing.outputs.signed != 'true'
         run: |
           echo "::warning::No GitHub Release was created because the artifact is unsigned."
           echo "Download the workflow artifact for testing only. Do not redistribute it."
@@ -184,3 +196,40 @@ jobs:
         run: |
           security delete-keychain "$RUNNER_TEMP/ngotak-signing.keychain-db" 2>/dev/null || true
           rm -f "$RUNNER_TEMP/cert.p12"
+
+  # Separate job so only this one holds a write token. The build job keeps
+  # `contents: read`, and notarization credentials never reach a write-scoped
+  # step.
+  publish:
+    name: Publish GitHub Release
+    needs: release
+    if: needs.release.outputs.signed == 'true'
+    runs-on: macos-15
+    timeout-minutes: 10
+    environment: release
+    permissions:
+      contents: write
+
+    steps:
+      - name: Checkout release notes
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Download release artifacts
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: ngotak-${{ github.ref_name }}
+          path: dist
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
+        with:
+          files: |
+            dist/*.dmg
+            dist/*.zip
+            dist/SHA256SUMS.txt
+          body_path: RELEASE_NOTES.md
+          draft: true
+          prerelease: false
+          fail_on_unmatched_files: true

@@ -1,5 +1,16 @@
 import AppKit
 
+/// Borderless panel that can take key focus after a click, so Escape can dismiss it.
+private final class SuggestionPanel: NSPanel {
+    var onEscape: (() -> Void)?
+
+    override var canBecomeKey: Bool { true }
+
+    override func cancelOperation(_ sender: Any?) {
+        onEscape?()
+    }
+}
+
 /// Small, non-activating recommendation card. Shown only after an explicit
 /// opt-in; applying is always a user click. It never moves windows by itself.
 final class IntelligenceSuggestionPanel {
@@ -18,10 +29,11 @@ final class IntelligenceSuggestionPanel {
         self.onDismiss = onDismiss
 
         let size = NSSize(width: 360, height: 190)
-        let panel = NSPanel(contentRect: NSRect(origin: .zero, size: size),
-                            styleMask: [.borderless, .nonactivatingPanel],
-                            backing: .buffered,
-                            defer: false)
+        let panel = SuggestionPanel(contentRect: NSRect(origin: .zero, size: size),
+                                    styleMask: [.borderless, .nonactivatingPanel],
+                                    backing: .buffered,
+                                    defer: false)
+        panel.onEscape = { [weak self] in self?.dismiss(notify: true) }
         panel.isOpaque = false
         panel.backgroundColor = .clear
         panel.hasShadow = true
@@ -120,15 +132,25 @@ final class IntelligenceSuggestionPanel {
         self.panel = panel
 
         if !NSWorkspace.shared.isVoiceOverEnabled {
-            hideTimer?.invalidate()
-            hideTimer = Timer.scheduledTimer(withTimeInterval: 15, repeats: false) { [weak self] _ in
-                self?.dismiss(notify: false)
-            }
+            scheduleAutoDismiss()
         }
         NSAccessibility.post(element: panel, notification: .announcementRequested, userInfo: [
             .announcement: "\(suggestion.title). \(suggestion.rationale). Press Return to dismiss.",
             .priority: NSAccessibilityPriorityLevel.medium.rawValue
         ])
+    }
+
+    /// Pauses while the pointer rests on the card, so reading does not race the timer.
+    private func scheduleAutoDismiss() {
+        hideTimer?.invalidate()
+        hideTimer = Timer.scheduledTimer(withTimeInterval: 15, repeats: false) { [weak self] _ in
+            guard let self, let panel = self.panel else { return }
+            if panel.frame.contains(NSEvent.mouseLocation) {
+                self.scheduleAutoDismiss()
+            } else {
+                self.dismiss(notify: false)
+            }
+        }
     }
 
     func dismiss(notify: Bool = false) {

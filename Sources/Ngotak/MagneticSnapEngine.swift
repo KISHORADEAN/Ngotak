@@ -67,7 +67,7 @@ final class MagneticSnapEngine {
         }
 
         // Display guides (cheap, no AX).
-        let inset = max(0, ConfigStore.shared.config.effectiveInsets.left)
+        let insets = ConfigStore.shared.config.effectiveInsets
         let includeCenters = config.includeCenters
         let reachScale = MagneticSnapGeometry.reachScale(strength: CGFloat(config.strength))
         let edgeDistance = CGFloat(config.displayEdgeDistance) * reachScale
@@ -86,7 +86,7 @@ final class MagneticSnapEngine {
                 displayID: id,
                 edgeDistance: edgeDistance,
                 includeCenters: includeCenters,
-                inset: inset)
+                insets: insets)
         }
 
         // Neighbor guides (AX, cached 5Hz).
@@ -98,7 +98,7 @@ final class MagneticSnapEngine {
                                                           frame: neighbor.frame,
                                                           windowDistance: windowDistance,
                                                           includeCenters: includeCenters,
-                                                          inset: inset)
+                                                          insets: insets)
         }
 
         // --- Hysteresis FSM ---

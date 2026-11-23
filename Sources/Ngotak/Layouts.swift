@@ -127,6 +127,22 @@ enum AutoRestoreStrictness: String, Codable, CaseIterable {
     var displayName: String { rawValue }
 }
 
+/// Pure display-set match used by both auto-restore and layout cycling.
+enum AutoRestoreRule {
+    static func matches(layoutDisplayIDs: Set<String>,
+                        connectedDisplayIDs: Set<String>,
+                        strictness: AutoRestoreStrictness) -> Bool {
+        switch strictness {
+        case .exact:
+            return layoutDisplayIDs == connectedDisplayIDs
+        case .superset:
+            return layoutDisplayIDs.isSubset(of: connectedDisplayIDs)
+        case .any:
+            return !layoutDisplayIDs.isDisjoint(with: connectedDisplayIDs)
+        }
+    }
+}
+
 /// Capture options for selective layout saving
 struct CaptureOptions: Equatable {
     var currentAppOnly: Bool = false
@@ -291,18 +307,9 @@ final class LayoutStore {
     private func performAutoRestore(for ids: Set<String>) {
         for layout in layouts where layout.name.hasPrefix("[Auto] ") {
             let layoutDisplayIDs = Set(layout.windows.compactMap { $0.displayID })
-            
-            let shouldRestore: Bool
-            switch autoRestoreStrictness {
-            case .exact:
-                shouldRestore = layoutDisplayIDs == ids
-            case .superset:
-                shouldRestore = layoutDisplayIDs.isSubset(of: ids)
-            case .any:
-                shouldRestore = !layoutDisplayIDs.isDisjoint(with: ids)
-            }
-            
-            if shouldRestore {
+            if AutoRestoreRule.matches(layoutDisplayIDs: layoutDisplayIDs,
+                                       connectedDisplayIDs: ids,
+                                       strictness: autoRestoreStrictness) {
                 windowManager.apply(layout, forDisplays: ids)
             }
         }
@@ -313,14 +320,9 @@ final class LayoutStore {
         let connectedIDs = Set(windowManager.connectedDisplayIdentifiers())
         return layouts.filter { layout in
             let layoutDisplayIDs = Set(layout.windows.compactMap { $0.displayID })
-            switch autoRestoreStrictness {
-            case .exact:
-                return layoutDisplayIDs == connectedIDs
-            case .superset:
-                return layoutDisplayIDs.isSubset(of: connectedIDs)
-            case .any:
-                return !layoutDisplayIDs.isDisjoint(with: connectedIDs)
-            }
+            return AutoRestoreRule.matches(layoutDisplayIDs: layoutDisplayIDs,
+                                           connectedDisplayIDs: connectedIDs,
+                                           strictness: autoRestoreStrictness)
         }.sorted { $0.createdAt < $1.createdAt }
     }
     

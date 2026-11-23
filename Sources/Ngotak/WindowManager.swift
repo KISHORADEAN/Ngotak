@@ -163,8 +163,12 @@ final class WindowManager {
         guard let axFrame = frame(of: element) else { return false }
         let rect = cocoaRect(fromAX: axFrame)
         let screen = screen(for: rect)
-        // Only trust geometry when AX can't tell us: window fills the *entire*
-        // frame including chrome area.
+        // Only trust geometry when AX can't tell us, and only on a display
+        // where the menu bar/Dock reserve space. Without that inset a
+        // maximized window equals `screen.frame` and would be refused forever.
+        let visible = screen.visibleFrame
+        guard visible.width < screen.frame.width - 4
+                || visible.height < screen.frame.height - 4 else { return false }
         return rect.width >= screen.frame.width - 4
             && rect.height >= screen.frame.height - 4
             && abs(rect.minX - screen.frame.minX) < 2
@@ -374,14 +378,14 @@ final class WindowManager {
         if action == .restore {
             if let stashedEntry = stashed.removeValue(forKey: key) {
                 if isAlive(stashedEntry.element) {
-                    apply(stashedEntry.rect, to: stashedEntry.element)
+                    apply(restorable(stashedEntry.rect), to: stashedEntry.element)
                 } else {
                     NSSound.beep()
                 }
                 savedFrames[key] = nil // the stash rect supersedes any older restore point
             } else if let saved = savedFrames[key], Date().timeIntervalSince(saved.date) < 120 {
                 if Self.debug { print("restore: key=\(key) savedCocoa=\(saved.rect)") }
-                apply(saved.rect, to: element)
+                apply(restorable(saved.rect), to: element)
                 savedFrames[key] = nil
             } else {
                 if Self.debug { print("restore: no saved frame for key=\(key)") }
@@ -514,24 +518,27 @@ final class WindowManager {
     /// `animated: false` forces the immediate verified path (magnetic-snap per-feature toggle).
     func apply(_ cocoa: CGRect, to element: AXUIElement, animated: Bool = true) {
         let config = ConfigStore.shared.config
+        // AXUIElement wrappers are recreated per call, so tokens keyed by
+        // object identity would never cancel a prior animation on the same window.
+        let animationKey = windowKey(element)
+        // Bump before the immediate-path guard too: a non-animated apply must
+        // cancel a snap animation that is still in flight.
+        animationTokens[animationKey, default: 0] += 1
+        let token = animationTokens[animationKey] ?? 0
+
         guard animated,
               !Theme.Motion.isReduced,
               config.moveAnimationsEnabled,
               config.moveAnimationDuration > 0.02,
               let axFrame = frame(of: element) else {
-            applyImmediately(cocoa, to: element)
+            applyImmediately(cocoa, to: element, animationKey: animationKey, token: token)
             return
         }
         let from = cocoaRect(fromAX: axFrame)
         guard from.width > 0, from.height > 0 else {
-            applyImmediately(cocoa, to: element)
+            applyImmediately(cocoa, to: element, animationKey: animationKey, token: token)
             return
         }
-        // AXUIElement wrappers are recreated per call, so tokens keyed by
-        // object identity would never cancel a prior animation on the same window.
-        let animationKey = windowKey(element)
-        animationTokens[animationKey, default: 0] += 1
-        let token = animationTokens[animationKey] ?? 0
         let steps = 8
         let duration = config.moveAnimationDuration
         for i in 1...steps {
@@ -544,10 +551,8 @@ final class WindowManager {
             DispatchQueue.main.asyncAfter(deadline: .now() + duration * Double(i) / Double(steps)) {
                 guard token == (self.animationTokens[animationKey] ?? 0) else { return }
                 if last {
-                    self.applyImmediately(rect, to: element)
-                    if self.animationTokens[animationKey] == token {
-                        self.animationTokens.removeValue(forKey: animationKey)
-                    }
+                    _ = self.applyImmediately(rect, to: element,
+                                              animationKey: animationKey, token: token)
                 } else {
                     // Single write per frame; the final step does the verified apply.
                     self.setAX(rect, on: element)
@@ -570,47 +575,68 @@ final class WindowManager {
         AXUIElementSetAttributeValue(element, kAXSizeAttribute as CFString, sizeValue)
     }
 
-    private func applyImmediately(_ cocoa: CGRect, to element: AXUIElement) {
+    @discardableResult
+    private func applyImmediately(_ cocoa: CGRect, to element: AXUIElement,
+                                  animationKey: String? = nil, token: Int? = nil) -> Bool {
         let ax = axRect(fromCocoa: cocoa)
         var origin = ax.origin
         var size = ax.size
         if Self.debug { print("apply: cocoa=\(cocoa) ax=\(ax)") }
         guard let positionValue = AXValueCreate(.cgPoint, &origin),
               let sizeValue = AXValueCreate(.cgSize, &size) else {
-            return
+            return false
         }
         // Grow/shrink first (some apps clamp a resize against the current screen
         // edge), then reposition, then apply the final size. One short retry
         // for apps that drop the first geometry request.
-        var matched = false
-        for attempt in 0..<2 {
-            AXUIElementSetAttributeValue(element, kAXSizeAttribute as CFString, sizeValue)
-            AXUIElementSetAttributeValue(element, kAXPositionAttribute as CFString, positionValue)
-            AXUIElementSetAttributeValue(element, kAXSizeAttribute as CFString, sizeValue)
-            if attempt == 0 {
-                usleep(80_000)
-            }
-            if let applied = frame(of: element) {
-                let current = cocoaRect(fromAX: applied)
-                let matches = abs(current.minX - cocoa.minX) < 2
-                    && abs(current.minY - cocoa.minY) < 2
-                    && abs(current.width - cocoa.width) < 2
-                    && abs(current.height - cocoa.height) < 2
-                if Self.debug {
-                    print("apply attempt ->", current, "target", cocoa, "match", matches)
-                }
-                if matches {
-                    matched = true
-                    NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now)
-                    break
-                }
+        setGeometry(position: positionValue, size: sizeValue, on: element)
+        if frameMatches(cocoa, element: element) {
+            finishApply(animationKey: animationKey, token: token)
+            return true
+        }
+        // Retry once off the current run loop. The old `usleep(80_000)` here
+        // froze the main thread for every window of a layout/workspace restore.
+        let retryKey = animationKey ?? windowKey(element)
+        let retryToken = token ?? (animationTokens[retryKey] ?? 0)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) { [weak self] in
+            guard let self, self.animationTokens[retryKey] == retryToken else { return }
+            self.setGeometry(position: positionValue, size: sizeValue, on: element)
+            if self.frameMatches(cocoa, element: element) {
+                self.finishApply(animationKey: retryKey, token: retryToken)
+            } else {
+                // Some windows clamp their own size or reject AX writes. Never
+                // let that look like success; the caller/beep path can surface it.
+                print("Ngotak: AX geometry not applied — target \(cocoa)")
+                self.animationTokens.removeValue(forKey: retryKey)
             }
         }
-        if !matched {
-            // Some windows clamp their own size or reject AX writes. Never let
-            // that look like success; the caller/beep path can surface it.
-            print("Ngotak: AX geometry not applied — target \(cocoa)")
+        return false
+    }
+
+    private func setGeometry(position: AXValue, size: AXValue, on element: AXUIElement) {
+        AXUIElementSetAttributeValue(element, kAXSizeAttribute as CFString, size)
+        AXUIElementSetAttributeValue(element, kAXPositionAttribute as CFString, position)
+        AXUIElementSetAttributeValue(element, kAXSizeAttribute as CFString, size)
+    }
+
+    private func frameMatches(_ cocoa: CGRect, element: AXUIElement) -> Bool {
+        guard let applied = frame(of: element) else { return false }
+        let current = cocoaRect(fromAX: applied)
+        let matches = abs(current.minX - cocoa.minX) < 2
+            && abs(current.minY - cocoa.minY) < 2
+            && abs(current.width - cocoa.width) < 2
+            && abs(current.height - cocoa.height) < 2
+        if Self.debug {
+            print("apply attempt ->", current, "target", cocoa, "match", matches)
         }
+        return matches
+    }
+
+    private func finishApply(animationKey: String?, token: Int?) {
+        if let animationKey, let token, animationTokens[animationKey] == token {
+            animationTokens.removeValue(forKey: animationKey)
+        }
+        NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now)
     }
 
     // MARK: Frames per action
@@ -883,9 +909,26 @@ final class WindowManager {
 
     func screen(for cocoaRect: CGRect) -> NSScreen {
         let center = CGPoint(x: cocoaRect.midX, y: cocoaRect.midY)
-        return NSScreen.screens.first { $0.frame.contains(center) }
-            ?? NSScreen.main
-            ?? NSScreen.screens[0]
+        if let containing = NSScreen.screens.first(where: { $0.frame.contains(center) }) {
+            return containing
+        }
+        // Center in the dead gap between staggered displays: pick the display
+        // the rect overlaps most, not the main display.
+        if let best = NSScreen.screens.max(by: { lhs, rhs in
+            lhs.frame.intersection(cocoaRect).area < rhs.frame.intersection(cocoaRect).area
+        }), best.frame.intersection(cocoaRect).area > 0 {
+            return best
+        }
+        return NSScreen.main ?? NSScreen.screens[0]
+    }
+
+    /// A saved/stashed frame can reference a display that is gone. Restore it
+    /// on a connected display instead of parking the window off-screen.
+    private func restorable(_ rect: CGRect) -> CGRect {
+        let screens = NSScreen.screens
+        guard !screens.isEmpty else { return rect }
+        guard !WindowGeometry.intersects(rect, anyOf: screens.map(\.frame)) else { return rect }
+        return clamped(rect, to: screen(for: rect).visibleFrame)
     }
 
     private func movedToDisplay(_ action: WindowAction,
@@ -989,7 +1032,7 @@ final class WindowManager {
 
         // Pressing the same stash shortcut again unstashes the window.
         if let entry = stashed.removeValue(forKey: slot) {
-            apply(entry.rect, to: element)
+            apply(restorable(entry.rect), to: element)
             return
         }
 
@@ -1017,7 +1060,7 @@ final class WindowManager {
         let suffix = "#tab#\(stashSlotName(side))#\(tab)"
         if let (slot, entry) = stashed.first(where: { $0.key.hasSuffix(suffix) }) {
             stashed.removeValue(forKey: slot)
-            apply(entry.rect, to: entry.element)
+            apply(restorable(entry.rect), to: entry.element)
         } else {
             NSSound.beep()
         }
@@ -1082,7 +1125,7 @@ final class WindowManager {
 
     func unstashAll() {
         for (_, entry) in stashed where isAlive(entry.element) {
-            apply(entry.rect, to: entry.element)
+            apply(restorable(entry.rect), to: entry.element)
         }
         stashed.removeAll()
     }
@@ -1229,6 +1272,7 @@ final class WindowManager {
 
     func apply(_ layout: WindowLayout) {
         let apps = NSWorkspace.shared.runningApplications
+        var usedWindowIndices: [String: Set<Int>] = [:]
         for item in layout.windows {
             guard let app = apps.first(where: { $0.bundleIdentifier == item.bundleID && !$0.isTerminated }) else {
                 continue
@@ -1237,9 +1281,15 @@ final class WindowManager {
             var ref: CFTypeRef?
             guard AXUIElementCopyAttributeValue(axApp, kAXWindowsAttribute as CFString, &ref) == .success,
                   let windows = ref as? [AXUIElement], !windows.isEmpty else { continue }
-            let window = windows.first { title(of: $0) == item.title }
-                ?? windows.first { regexMatches($0, pattern: item.title) }
-                ?? windows[0]
+            // Never reuse one window for several saved rows: the old `windows[0]`
+            // fallback silently retargeted every unmatched window of an app.
+            let used = usedWindowIndices[item.bundleID, default: []]
+            let unused = windows.indices.filter { !used.contains($0) }
+            guard let index = unused.first(where: { title(of: windows[$0]) == item.title })
+                    ?? unused.first(where: { regexMatches(windows[$0], pattern: item.title) })
+                    ?? unused.first else { continue }
+            usedWindowIndices[item.bundleID, default: []].insert(index)
+            let window = windows[index]
 
             if isFullScreen(window) {
                 print("Ngotak: layout apply skipped fullscreen window of", item.bundleID)

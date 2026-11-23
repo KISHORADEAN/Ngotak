@@ -324,9 +324,11 @@ final class DragSnapManager {
 
     private func edgeZone(at point: CGPoint, screen: NSScreen) -> Zone? {
         let area = screen.visibleFrame
-        let nx = (point.x - area.minX) / max(area.width, 1)
-        let ny = (point.y - area.minY) / max(area.height, 1)
-        guard nx >= 0, nx <= 1, ny >= 0, ny <= 1 else { return nil }
+        guard screen.frame.contains(point) else { return nil }
+        // Menu-bar and Dock strips sit outside visibleFrame; clamp so a drop
+        // there still triggers the adjacent top/bottom edge instead of nothing.
+        let nx = min(max((point.x - area.minX) / max(area.width, 1), 0), 1)
+        let ny = min(max((point.y - area.minY) / max(area.height, 1), 0), 1)
 
         let band: CGFloat = 0.08
         let left = nx < band

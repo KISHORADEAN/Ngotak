@@ -3,7 +3,11 @@
 Ngotak requires **macOS 13 Ventura or later**. The current release is built
 for **Apple Silicon (arm64)**; see [Known limitations](#known-limitations).
 
-## From the DMG (recommended)
+## From a published release
+
+> If the releases page has no `v1.3.0` asset yet, build from source below. A
+> DMG found only in `dist/` is an unsigned development artifact; do not
+> redistribute it.
 
 1. Download `Ngotak-1.3.0.dmg` and its `SHA256SUMS.txt`.
 2. Verify the download (optional but recommended):

@@ -9,7 +9,10 @@ final class ReticleController {
 
     /// Show reticle on the screen containing `point`.
     func show(at point: CGPoint) {
-        guard let screen = NSScreen.screens.first(where: { $0.frame.contains(point) }) else { return }
+        guard let screen = NSScreen.screens.first(where: { $0.frame.contains(point) }) else {
+            cancel()
+            return
+        }
         currentScreen = screen
         rebuildZones(for: screen)
         highlightedIndex = zoneIndex(at: point)
@@ -18,15 +21,18 @@ final class ReticleController {
 
     /// Update highlight as mouse moves.
     func update(at point: CGPoint) {
-        guard let screen = currentScreen else { return }
-        // If we moved to a different screen, rebuild
-        if screen.frame.contains(point) {
-            highlightedIndex = zoneIndex(at: point)
-            overlay.updateHighlight(highlightedIndex: highlightedIndex)
-        } else {
-            // Screen changed
-            show(at: point)
+        guard let screen = NSScreen.screens.first(where: { $0.frame.contains(point) }) else {
+            // Pointer in the gap between displays: never keep the previous
+            // display's zones (hide() would snap to a zone under nothing).
+            cancel()
+            return
         }
+        guard screen === currentScreen else {
+            show(at: point)
+            return
+        }
+        highlightedIndex = zoneIndex(at: point)
+        overlay.updateHighlight(highlightedIndex: highlightedIndex)
     }
 
     /// Hide reticle and return the zone rect to snap to (if any).

@@ -21,6 +21,15 @@ enum WindowGeometry {
         return result
     }
 
+    /// True when the rect has a non-empty overlap with at least one frame.
+    static func intersects(_ rect: CGRect, anyOf frames: [CGRect]) -> Bool {
+        guard rect.isFinite else { return false }
+        return frames.contains { frame in
+            let hit = rect.intersection(frame)
+            return !hit.isNull && hit.width > 0 && hit.height > 0
+        }
+    }
+
     /// Converts an absolute rect into 0…1 fractions of a display's visible frame.
     static func normalized(_ rect: CGRect, in visible: CGRect) -> CGRect? {
         guard visible.width > 0, visible.height > 0, rect.isFinite else { return nil }
@@ -43,5 +52,9 @@ extension CGRect {
     /// `CGRect` exposes `isNull`/`isInfinite` but not a combined finite check.
     var isFinite: Bool {
         origin.x.isFinite && origin.y.isFinite && width.isFinite && height.isFinite
+    }
+
+    var area: CGFloat {
+        max(0, width) * max(0, height)
     }
 }

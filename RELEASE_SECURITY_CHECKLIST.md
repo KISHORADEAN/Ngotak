@@ -12,7 +12,7 @@ Commands assume the app is at `dist/Ngotak.app` and the disk image at
 - [ ] Working tree committed; `git status --porcelain` is empty
 - [ ] Tag matches the version: `git tag --points-at HEAD` shows `v1.3.0`
 - [ ] `swift build -c release` succeeds with no warnings
-- [ ] `swift test` passes (36 tests)
+- [ ] `swift test` passes (59 tests)
 - [ ] `scripts/build-release.sh` built the bundle from that commit
 - [ ] `dist/Ngotak-1.3.0.build.txt` records the same commit
 
@@ -105,12 +105,12 @@ codesign --verify --verbose=2 dist/Ngotak-1.3.0.dmg   # if the DMG is signed
 - [ ] No new privacy-sensitive API (Screen Recording, Automation, Contacts)
 - [ ] [PRIVACY.md](PRIVACY.md) still matches the code
 
-## Current status of this checklist (2026-11-22)
+## Current status of this checklist (2026-11-23)
 
 | Section | Status |
 | --- | --- |
-| 1. Build provenance | FAIL — 1.3 tree is uncommitted; no tag |
-| 2. Bundle contents | PASS — verified by `scripts/verify-release.sh` |
+| 1. Build provenance | FAIL — 1.3 is committed at `c555e4a`, but the tree is dirty and no `v1.3.0` tag exists. `dist/Ngotak-1.3.0.build.txt` records `01e2a9a`, so the DMG predates HEAD |
+| 2. Bundle contents | PASS — verified by `scripts/verify-release.sh` (development artifact) |
 | 3. Signature | BLOCKED — no Developer ID identity installed (`0 valid identities`) |
 | 4. Notarization | BLOCKED — requires section 3 and an Apple Developer account |
 | 5. Disk image | PASS for structure; signature/staple checks BLOCKED |

@@ -17,10 +17,45 @@ enum LaunchAtLogin {
 
     /// Aligns the installed LaunchAgent with the saved preference at startup.
     static func reconcile(enabled: Bool) {
-        let installed = FileManager.default.fileExists(atPath: agentURL.path)
-        guard installed != enabled else { return }
-        guard !set(enabled) else { return }
-        print("Ngotak: launch-at-login could not be \(enabled ? "enabled" : "disabled")")
+        guard enabled else {
+            guard FileManager.default.fileExists(atPath: agentURL.path) else { return }
+            if !disable() {
+                print("Ngotak: launch-at-login could not be disabled")
+            }
+            return
+        }
+        guard let executable = Bundle.main.executablePath else {
+            print("Ngotak: launch-at-login: executable path unavailable")
+            return
+        }
+        // Already points at this binary: leave the job alone. Re-bootstrapping
+        // would start a second instance immediately because RunAtLoad is true.
+        if executablePath(inAgentData: try? Data(contentsOf: agentURL)) == executable {
+            return
+        }
+        if !enable() {
+            print("Ngotak: launch-at-login could not be enabled")
+        }
+    }
+
+    static func agentPlist(executable: String) -> [String: Any] {
+        [
+            "Label": "com.ngotak.app",
+            "ProgramArguments": [executable, "--background"],
+            "RunAtLoad": true,
+            "KeepAlive": false
+        ]
+    }
+
+    static func executablePath(inAgentData data: Data?) -> String? {
+        guard let data,
+              let plist = try? PropertyListSerialization
+                  .propertyList(from: data, options: [], format: nil),
+              let dictionary = plist as? [String: Any],
+              let arguments = dictionary["ProgramArguments"] as? [String] else {
+            return nil
+        }
+        return arguments.first
     }
 
     private static func enable() -> Bool {
@@ -28,15 +63,9 @@ enum LaunchAtLogin {
             print("Ngotak: launch-at-login: executable path unavailable")
             return false
         }
-        let plist: [String: Any] = [
-            "Label": "com.ngotak.app",
-            "ProgramArguments": [executable, "--background"],
-            "RunAtLoad": true,
-            "KeepAlive": false
-        ]
-        guard let data = try? PropertyListSerialization.data(fromPropertyList: plist,
-                                                             format: .xml,
-                                                             options: 0) else {
+        guard let data = try? PropertyListSerialization.data(
+            fromPropertyList: agentPlist(executable: executable),
+            format: .xml, options: 0) else {
             print("Ngotak: launch-at-login: could not encode LaunchAgent plist")
             return false
         }
@@ -49,11 +78,9 @@ enum LaunchAtLogin {
             print("Ngotak: launch-at-login: \(error)")
             return false
         }
-        run("/bin/launchctl", ["bootout", "gui/\(getuid())/com.ngotak.app"])
-        guard run("/bin/launchctl", ["bootstrap", "gui/\(getuid())", agentURL.path]) == 0 else {
-            print("Ngotak: launch-at-login: launchctl bootstrap failed")
-            return false
-        }
+        // Unload an older registration, but do not bootstrap: RunAtLoad would
+        // launch a duplicate copy now. launchd reads the plist at next login.
+        _ = run("/bin/launchctl", ["bootout", "gui/\(getuid())/com.ngotak.app"])
         return true
     }
 

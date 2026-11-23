@@ -12,6 +12,8 @@ final class MouseTriggerManager {
 
     private var mouseMonitor: Any?
     private var flagsMonitor: Any?
+    private var keyMonitor: Any?
+    private var localKeyMonitor: Any?
     private var modifierPressTimes: [UInt: Date] = [:]
     private var activeModifiers: NSEvent.ModifierFlags = []
     private var hasFiredForCurrentPress: Set<UInt> = []
@@ -34,6 +36,16 @@ final class MouseTriggerManager {
             flagsMonitor = NSEvent.addGlobalMonitorForEvents(matching: .flagsChanged) { [weak self] event in
                 self?.handleFlagsChanged(event)
             }
+            // A held modifier combo must not fire once the user starts a real
+            // hotkey (⌃⌥ then ←). Key presses cancel the pending hold and mark
+            // the combo as consumed until the modifiers are released.
+            keyMonitor = NSEvent.addGlobalMonitorForEvents(matching: .keyDown) { [weak self] _ in
+                self?.cancelModifierHold()
+            }
+            localKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+                self?.cancelModifierHold()
+                return event
+            }
         }
     }
 
@@ -45,6 +57,14 @@ final class MouseTriggerManager {
         if let monitor = flagsMonitor {
             NSEvent.removeMonitor(monitor)
             self.flagsMonitor = nil
+        }
+        if let monitor = keyMonitor {
+            NSEvent.removeMonitor(monitor)
+            keyMonitor = nil
+        }
+        if let monitor = localKeyMonitor {
+            NSEvent.removeMonitor(monitor)
+            localKeyMonitor = nil
         }
         modifierPressTimes.removeAll()
         activeModifiers = []
@@ -77,7 +97,7 @@ final class MouseTriggerManager {
             shortcutButtonNumber = buttonNumber + 3
         }
 
-        let modifiers = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        let modifiers = event.modifierFlags.intersection(Shortcut.relevantModifiers)
 
         // Look up matching shortcut
         let config = ConfigStore.shared.config
@@ -155,6 +175,15 @@ final class MouseTriggerManager {
         }
 
         activeModifiers = modifierFlags
+    }
+
+    private func cancelModifierHold() {
+        holdTimer?.invalidate()
+        holdTimer = nil
+        guard !activeModifiers.isEmpty else { return }
+        // Remember the currently held combo so the pending timer cannot fire
+        // after the key press. Released modifiers are cleaned up as usual.
+        hasFiredForCurrentPress.insert(activeModifiers.rawValue)
     }
 
     private func scheduleHoldTimer(combo: NSEvent.ModifierFlags, comboKey: String, fireAt: Date) {

@@ -29,9 +29,12 @@ enum Spaces {
         return nil
     }
 
-    // Private ABI is not guaranteed across macOS releases.
-    private static let supportsPrivateABI = (13...27).contains(
-        ProcessInfo.processInfo.operatingSystemVersion.majorVersion)
+    // Private ABI is not guaranteed across macOS releases. Gate on the oldest
+    // supported OS only; a missing/changed symbol is detected by the dlsym
+    // lookups and a non-empty managed-spaces probe, not by a hardcoded range
+    // (the old 13...27 ceiling silently disabled Spaces from macOS 28).
+    private static let supportsPrivateABI =
+        ProcessInfo.processInfo.operatingSystemVersion.majorVersion >= 13
 
     private static let connection: ConnectionID = {
         guard supportsPrivateABI else { return 0 }
@@ -119,8 +122,11 @@ enum Spaces {
             if let main = spaces.first(where: { $0.displayIdentifier == "Main" }) {
                 return main
             }
+            return spaces.first
         }
-        return spaces.first
+        // Secondary display with no UUID match: returning the first record
+        // would move its window to the main display's Space and report success.
+        return nil
     }
 
     static func spaces(for windowID: CGWindowID) -> [SpaceID] {
@@ -158,7 +164,8 @@ enum Spaces {
     static func moveWindow(windowID: CGWindowID, toSpaceIndex index: Int,
                            screen: NSScreen) -> Bool {
         guard connection != 0,
-              let add = addWindowsToSpaces else { return false }
+              let add = addWindowsToSpaces,
+              let remove = removeWindowsFromSpaces else { return false }
         let all = managedDisplaySpaces()
         guard let display = displaySpaces(for: screen, in: all),
               index >= 0, index < display.spaceIDs.count else { return false }
@@ -168,11 +175,14 @@ enum Spaces {
         guard add(connection, windowArray, spaceArray) == 0 else { return false }
 
         // Remove the window from other spaces on the same display.
-        if let remove = removeWindowsFromSpaces {
-            let currentSpaces = spaces(for: windowID).filter { $0 != target }
-            if !currentSpaces.isEmpty {
-                let others = currentSpaces.map { NSNumber(value: $0) } as CFArray
-                guard remove(connection, windowArray, others) == 0 else { return false }
+        let currentSpaces = spaces(for: windowID).filter { $0 != target }
+        if !currentSpaces.isEmpty {
+            let others = currentSpaces.map { NSNumber(value: $0) } as CFArray
+            guard remove(connection, windowArray, others) == 0 else {
+                // Do not leave the window in both spaces when the second half
+                // of the move fails. Best effort rollback of the add.
+                _ = remove(connection, windowArray, spaceArray)
+                return false
             }
         }
         return true
@@ -186,8 +196,8 @@ enum Spaces {
         guard let display = displaySpaces(for: screen, in: all), !display.spaceIDs.isEmpty else {
             return false
         }
-        let currentID = display.currentSpaceID
-            ?? spaces(for: windowID).first
+        let currentID = spaces(for: windowID).first(where: { display.spaceIDs.contains($0) })
+            ?? display.currentSpaceID
             ?? display.spaceIDs.first
         guard let currentID, let currentIndex = display.spaceIDs.firstIndex(of: currentID) else {
             return false

@@ -43,8 +43,11 @@ final class ThrowManager {
             return nil
         }
 
-        let first = samples.first!
-        let last = samples.last!
+        guard let first = samples.first, let last = samples.last else {
+            isTracking = false
+            samples.removeAll()
+            return nil
+        }
         let dt = last.time - first.time
         guard dt > 0 else {
             isTracking = false
@@ -113,29 +116,34 @@ final class ThrowManager {
     private func destinationScreen(from source: NSScreen,
                                     velocity: CGVector,
                                     screens: [NSScreen]) -> NSScreen? {
-        guard screens.count > 1 else { return nil }
+        guard let sourceIndex = screens.firstIndex(where: { $0 === source }) else { return nil }
+        guard let index = Self.destinationIndex(
+            sourceFrame: source.frame,
+            velocity: velocity,
+            screenFrames: screens.map(\.frame)) else { return nil }
+        guard index != sourceIndex, screens.indices.contains(index) else { return nil }
+        return screens[index]
+    }
 
-        let absDX = abs(velocity.dx)
-        let absDY = abs(velocity.dy)
-
-        // Cocoa coordinates: y increases upward. Sort by the arrangement axis
-        // matching the dominant flick direction.
-        if absDX >= absDY {
-            let sorted = screens.sorted { $0.frame.minX < $1.frame.minX }
-            guard let index = sorted.firstIndex(where: { $0 === source }) else { return nil }
-            let step = velocity.dx >= 0 ? 1 : -1
-            // A flick off the last display stays put: wrapping to the opposite
-            // display sent windows flying the wrong way.
-            let dest = max(0, min(index + step, sorted.count - 1))
-            guard dest != index else { return nil }
-            return sorted[dest]
-        } else {
-            let sorted = screens.sorted { $0.frame.minY < $1.frame.minY }
-            guard let index = sorted.firstIndex(where: { $0 === source }) else { return nil }
-            let step = velocity.dy >= 0 ? 1 : -1
-            let dest = max(0, min(index + step, sorted.count - 1))
-            guard dest != index else { return nil }
-            return sorted[dest]
+    /// Index of the nearest screen strictly in the flick direction. Pure so a
+    /// vertical display arrangement cannot send a horizontal flick sideways.
+    static func destinationIndex(sourceFrame: CGRect,
+                                 velocity: CGVector,
+                                 screenFrames: [CGRect]) -> Int? {
+        guard screenFrames.count > 1 else { return nil }
+        let horizontal = abs(velocity.dx) >= abs(velocity.dy)
+        let direction = horizontal ? velocity.dx : velocity.dy
+        guard direction != 0 else { return nil }
+        var best: (index: Int, distance: CGFloat)?
+        for (index, frame) in screenFrames.enumerated() {
+            let delta = horizontal ? frame.midX - sourceFrame.midX
+                                   : frame.midY - sourceFrame.midY
+            guard delta * direction > 0 else { continue }
+            let distance = abs(delta)
+            if best == nil || distance < best!.distance {
+                best = (index, distance)
+            }
         }
+        return best?.index
     }
 }

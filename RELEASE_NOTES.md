@@ -65,7 +65,11 @@ organize windows from the keyboard, the mouse, or a saved workspace.
 
 ## Installation
 
-1. Download `Ngotak-1.3.0.dmg`.
+No release has been published yet. If the `v1.3.0` assets are not available,
+build from source with [INSTALLATION.md](INSTALLATION.md#building-from-source)
+until a signed release exists. For a published release:
+
+1. Download `Ngotak-1.3.0.dmg` and its `SHA256SUMS.txt`.
 2. Open it and drag **Ngotak** to **Applications**.
 3. Launch Ngotak and grant Accessibility permission.
 4. Quit and reopen Ngotak after granting.
