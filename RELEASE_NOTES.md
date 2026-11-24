@@ -22,7 +22,7 @@ organize windows from the keyboard, the mouse, or a saved workspace.
 - **Ngotak Intelligence** — on-device, rule-based suggestions for arranging
   windows. No network, no account, no model download. Nothing moves until you
   click Apply.
-- **Test suite** — 36 unit tests across geometry, persistence, workspace
+- **Test suite** — 59 unit tests across geometry, persistence, workspace
   matching, and Intelligence rules.
 
 ## Improvements
