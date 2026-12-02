@@ -212,6 +212,15 @@ final class WorkspaceTests: XCTestCase {
         XCTAssertTrue(plan.unavailableApps.isEmpty)
     }
 
+    func testPersistenceRejectsWorkspaceWindowWithEmptyBundleID() throws {
+        let invalid = WorkspaceFile(profiles: [profile([window("")])])
+        let data = try JSONEncoder().encode(invalid)
+        let persistence = WorkspacePersistence(baseDirectory: FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString, isDirectory: true))
+
+        XCTAssertThrowsError(try persistence.decode(data))
+    }
+
     func testReportSummaryMentionsEveryProblem() {
         var report = WorkspaceRestoreReport()
         report.applied = 2

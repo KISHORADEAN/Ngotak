@@ -51,6 +51,11 @@ struct WorkspaceWindow: Codable, Equatable {
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         bundleID = try c.decode(String.self, forKey: .bundleID)
+        guard !bundleID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw DecodingError.dataCorruptedError(
+                forKey: .bundleID, in: c,
+                debugDescription: "Workspace window bundleID must not be empty")
+        }
         appName = try? c.decodeIfPresent(String.self, forKey: .appName)
         title = try? c.decodeIfPresent(String.self, forKey: .title)
         displayID = try? c.decodeIfPresent(String.self, forKey: .displayID)
